@@ -321,6 +321,23 @@ test "the relay is restarted, while nobody says anything and while they do" {
     assert w.now - from < 8 * reach.SECOND
 }
 
+test "a friend who comes just after the relay was restarted gets in, and one without a host is told" {
+    let w = world(13, .Port, Config {})
+    let i = w.host.invite(open_house())
+    w.run(1_000)
+    let seed = random(mut w.rng)
+    // The host has just said that it is there, and does so again in five seconds.
+    w.relay = Relay.new(Config {}, seed)
+    let g = join(mut w, i, .Port, false)
+    w.run(7_000)
+    assert w.guests[g].node.over is .None && w.guests[g].node.peers.len() == 1
+    let nobody = reach.Invite { host: random(mut w.rng), ..i }
+    let h = join(mut w, nobody, .Port, false)
+    w.run(8_000)
+    assert w.guests[h].node.over == .Some(.NotHosting)
+    assert !w.guests[h].node.events.any({ e => e is .NoRelay })
+}
+
 test "a friend who is gone without a goodbye is missed, and one with a goodbye is not waited for" {
     let w = world(12, .Port, Config {})
     let i = w.host.invite(open_house())

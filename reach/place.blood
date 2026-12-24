@@ -5,6 +5,9 @@ namespace reach
 const KEEP: u64 = 5 * SECOND
 const ASK_FIRST: u64 = 300 * MS
 const ASK_MOST: u64 = 2 * SECOND
+/// How often a guest hears that there is no such room before it is believed. A relay that was just
+/// started knows its hosts again only after `KEEP`.
+const EMPTY: u64 = 6
 
 pub struct Place {
     pub relay: std.sys.SocketAddr
@@ -24,6 +27,7 @@ pub struct Place {
     asked_at: u64 = 0
     next: u64 = 0
     tries: u64 = 0
+    empty: u64 = 0
 }
 
 fn Place.write(mut p: Place, mut out: std.bytes.Bytes, now: u64) {
@@ -76,10 +80,18 @@ fn Place.hear(mut p: Place, msg: [u8], now: u64) -> Seat {
     }
     // From here on it has to know our cookie, so it is the relay or someone on the way to it.
     if !std.crypto.ct_eq(p.cookie, msg[1..17]) { return .Same }
-    if msg[0] == NONE && len == 18 { return .No(Why.of(msg[17])) }
+    if msg[0] == NONE && len == 18 {
+        let why = Why.of(msg[17])
+        if why != .NotHosting || p.empty == EMPTY { return .No(why) }
+        p.empty += 1
+        p.tries = 0
+        p.next = now + SECOND
+        return .Same
+    }
     if msg[0] != GIVEN || len != GIVEN_LEN { return .Same }
     p.asked = false
     p.tries = 0
+    p.empty = 0
     p.next = if p.key is .Some(_) { now + KEEP } else { std.u64.MAX }
     let (seen, link) = (load_address(msg, 18), std.bytes.load_u32_le(msg, 36))
     let same = p.seen == .Some(seen) && p.link == link

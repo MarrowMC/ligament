@@ -115,7 +115,8 @@ priv fn Table.talk(mut t: Table, fd: std.os.Fd, world: std.os.Fd) needs { std.sy
     t.shut(fd, world, reach.PIPES - 1)?
     t.until(fd, { t => t.at_guest.tunnel.pipes.len() == 1 && t.at_host.tunnel.pipes.len() == 1 })?
 
-    let (size, from): (u64, u64) = (8_000_000, std.sys.Clock.now())
+    // More than the system itself takes for two connections, which on Linux is some 20 MB.
+    let (size, from): (u64, u64) = (40_000_000, std.sys.Clock.now())
     let (a, b, c, d): (u64, u64, u64, u64) = (0, 0, 0, 0)
     // The world does not read at first, and then the game cannot go on for ever.
     let still: u64 = 0
