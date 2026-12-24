@@ -3,34 +3,78 @@
 namespace reach
 
 /// Datagrams taken in, or sent, before the other gets its turn.
-const BATCH: u64 = 64
-const UDP: u64 = 0
+priv const BATCH: u64 = 64
+priv const UDP: u64 = 0
 /// Windows ends a wait for sockets up to 16 ms late, and a sleep half a ms late.
-const COARSE: u64 = 16 * MS
-const NAP: u64 = MS / 4
+priv const COARSE: u64 = 16 * MS
+priv const NAP: u64 = MS / 4
 
 pub struct Live {
-    udp: i32
-    poll: std.sys.Poller
+    priv udp: i32
+    priv poll: std.sys.Poller
     /// What the last wait showed.
-    ready: Vec<std.sys.PollEvent>
+    priv ready: Vec<std.sys.PollEvent>
     pub tunnel: Tunnel
-    heard: std.bytes.Bytes
-    said: std.bytes.Bytes
+    priv heard: std.bytes.Bytes
+    priv said: std.bytes.Bytes
     pub now: u64
+}
+
+/// Turns `host:port` or an IPv4 `address:port` into a relay socket address. Only IPv4 is returned,
+/// because `Live` opens an IPv4 UDP socket.
+pub fn resolve_relay(text: str) -> Option<std.sys.SocketAddr> needs { std.sys.Dns } {
+    if (try std.sys.SocketAddr.parse(text)).ok() is .Some(a) {
+        return if a.is_v4() && a.port() > 0 { .Some(a) } else { .None }
+    }
+    let colon = (try text.rfind(":")).ok() ?? return .None
+    let host = text[..colon]
+    let port_text = text[colon + 1..]
+    if host.is_empty() || host.contains(":") || host.contains("[") || host.contains("]") { return .None }
+    let port = std.num.parse_u64(port_text) ?? return .None
+    if port == 0 || port >= 65_536 { return .None }
+    let name = host.clone()
+    let ips = std.sys.Dns.resolve(name) ?? return .None
+    let addrs = std.sys.SocketAddr.from_dns(ips, port.to_u16()) ?? return .None
+    for a in addrs { if a.is_v4() { return .Some(a) } }
+    .None
 }
 
 /// Opens the socket. With the relay on this machine it is one that only this machine can reach.
 pub fn Live.open(relay: std.sys.SocketAddr, move tunnel: Tunnel) -> Live needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    let udp = std.sys.bind_udp(if is_near(relay) { std.sys.SocketAddr.localhost(0u16) } else { std.sys.SocketAddr.unspecified(0u16) })?
+    if !relay.is_v4() || relay.port() == 0 {
+        if tunnel.listener is .Some(fd) { close(fd) }
+        fail std.sys.io(.Invalid, relay.text())
+    }
+    let bind = if is_near(relay) { std.sys.SocketAddr.localhost(0u16) } else { std.sys.SocketAddr.unspecified(0u16) }
+    let udp = try { std.sys.bind_udp(bind)? } catch {
+        e => {
+            if tunnel.listener is .Some(fd) { close(fd) }
+            fail e
+        }
+    }
+    let raw = std.os.into_raw(move udp)
+    let poll = try { std.sys.Poll.open()? } catch {
+        e => {
+            close(raw)
+            if tunnel.listener is .Some(fd) { close(fd) }
+            fail e
+        }
+    }
     let l = Live {
-        udp: std.os.into_raw(move udp), poll: std.sys.Poll.open()?, now: std.sys.Clock.now(), tunnel: move tunnel
+        udp: raw, poll: move poll, now: std.sys.Clock.now(), tunnel: move tunnel
         ready: Vec.with_capacity(std.sys.Poll.batch_capacity())
         heard: std.bytes.Bytes.with_capacity(LARGEST), said: std.bytes.Bytes.with_capacity(LARGEST)
     }
-    set_nonblocking(l.udp)?
-    std.sys.Poll.register(mut l.poll, l.udp, std.sys.Token { raw: UDP }, std.sys.Interest.of(.Readable))?
-    if l.tunnel.listener is .Some(fd) { std.sys.Poll.register(mut l.poll, fd, std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))? }
+    let err: Option<std.sys.IoError> = try {
+        set_nonblocking(l.udp)?
+        std.sys.Poll.register(mut l.poll, l.udp, std.sys.Token { raw: UDP }, std.sys.Interest.of(.Readable))?
+        if l.tunnel.listener is .Some(fd) { std.sys.Poll.register(mut l.poll, fd, std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))? }
+        .None
+    } catch { e => .Some(e) }
+    if err is .Some(e) {
+        l.close()
+        fail e
+    }
     move l
 }
 
@@ -112,14 +156,14 @@ priv fn got(n: Result<u64, std.sys.IoError>) -> Got {
     }
 }
 
-fn receive(fd: i32, mut into: std.bytes.Bytes, max: u64) -> Got needs { std.sys.Net } {
+priv fn receive(fd: i32, mut into: std.bytes.Bytes, max: u64) -> Got needs { std.sys.Net } {
     let f = std.os.from_raw(fd)
     let n = got(try std.sys.Net.recv_upto(f, mut into, max))
     let _ = std.os.into_raw(move f)
     n
 }
 
-fn give(fd: i32, from: std.bytes.Bytes, at: u64) -> Got needs { std.sys.Net } {
+priv fn give(fd: i32, from: std.bytes.Bytes, at: u64) -> Got needs { std.sys.Net } {
     let f = std.os.from_raw(fd)
     let n = got(try std.sys.Net.send_from(f, from, at))
     let _ = std.os.into_raw(move f)

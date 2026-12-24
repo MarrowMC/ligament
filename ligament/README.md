@@ -6,7 +6,7 @@ Lets a friend into your Minecraft world by a link, and tells them which mods it 
 
 ## Build it
 
-Install Blood 0.0.21. On Windows it also needs the Visual Studio Build Tools with C++. Then, from the top of
+Install Blood 0.0.22. On Windows it also needs the Visual Studio Build Tools with C++. Then, from the top of
 the repository:
 
 ```sh
@@ -22,7 +22,7 @@ There is no public relay yet, so someone has to run one that both of you can rea
 ./out/relay --port 4433
 ```
 
-Open your world to LAN in Minecraft, which shows you a port, and give it here:
+Open your world to LAN in Minecraft, which shows you a port, and give it here (`--relay` takes either a hostname like `relay.marrowmc.com:443` or an IPv4 address):
 
 ```sh
 ./out/ligament host --port 54321 --relay 192.0.2.1:4433

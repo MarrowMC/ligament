@@ -10,15 +10,17 @@
 /// both sides, so however much it is, the game does not wait for it.
 namespace reach
 
-const GAME: u8 = 1u8
-const TALK: u8 = 2u8
+/// First byte of a stream that carries one of the game's connections.
+pub const GAME: u8 = 1u8
+/// First byte of a stream that carries the talk beside the game.
+pub const TALK: u8 = 2u8
 /// Connections of one friend at once. The game needs one, and one more for a moment to look at the list of
 /// worlds. A stream can make us hold 1.5 MiB, so seven friends who mean harm come to 53 MiB with their talks.
-const PIPES: u64 = 4
+pub const PIPES: u64 = 4
 
 /// Finds out what the streams that they opened are for, and leaves in `games` the new ones for the game.
 /// `busy` is how many of those there are already. A host opens none, so what comes from one is given up.
-fn Peer.sort(mut p: Peer, talks: bool, busy: u64, mut games: Vec<u16>) {
+pub fn Peer.sort(mut p: Peer, talks: bool, busy: u64, mut games: Vec<u16>) {
     p.session.open_streams(mut games)
     let (theirs, next): (u16, u16) = (if p.dialled { 1 } else { 0 }, p.fresh)
     for id in games {
@@ -58,7 +60,7 @@ fn Peer.sort(mut p: Peer, talks: bool, busy: u64, mut games: Vec<u16>) {
 /// For a guest: begins the talk. False if this session has had one. A host that wants none gives it up,
 /// and then `hear_talk` says that it is over.
 pub fn Peer.open_talk(mut p: Peer) -> bool {
-    if p.talked { return false }
+    if !p.dialled || p.talked { return false }
     let id = p.session.open(true) ?? return false
     let _ = p.session.write(id, [TALK])
     p.talk = .Some(id)

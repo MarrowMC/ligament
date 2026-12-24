@@ -4,7 +4,7 @@ namespace together
 /// Suggestions kept for the owner, from everybody together.
 pub const WISHES: u64 = 64
 /// Names kept with a suggestion.
-const NAMES: u64 = 8
+priv const NAMES: u64 = 8
 
 /// A friend, by the key they were let in with. The name is only what they call themselves, and two may
 /// use the same.
@@ -26,7 +26,7 @@ pub struct Host {
     pub world: World = .Closed
     pub suggestions: Vec<Suggestion> = []
     /// Counts the times the world opened.
-    opened: u64 = 0
+    pub opened: u64 = 0
 }
 
 /// Tells everybody how the world is. `.Coming` is for when the game starts or starts again.
@@ -41,7 +41,7 @@ pub fn Host.turn(mut h: Host, world: World) {
 /// made of. False if it does not come next or cannot be made, as for an older Minecraft: that takes a
 /// pack of its own.
 pub fn Host.publish(mut h: Host, move p: Pack, c: Change) -> bool {
-    if p.before != h.pack.hash || c.hash != p.hash || !c.is_possible() { return false }
+    if p.owner != h.pack.owner || p.id != h.pack.id || h.pack.revision == std.u64.MAX || p.revision != h.pack.revision + 1 || p.before != h.pack.hash || c.hash != p.hash || !c.is_possible() { return false }
     h.pack = move p
     if h.world is .Open && c.restarts { h.world = .Coming }
     // One that was taken and then left out after all has its answer too.
@@ -91,13 +91,13 @@ priv fn Host.answer(h: Host, w: Wish) -> Answer {
 pub struct Line {
     /// Who they are, and what they call themselves once they have said it.
     pub friend: Friend
-    inbox: Inbox = Inbox.new()
-    greeted: bool = false
-    knows: [u8; 32] = [0; 32]
-    has: [u8; 32] = [0; 32]
-    world: Option<World> = .None
-    opened: u64 = 0
-    wishes: Vec<Wish> = []
+    priv inbox: Inbox = Inbox.new()
+    priv greeted: bool = false
+    priv knows: [u8; 32] = [0; 32]
+    priv has: [u8; 32] = [0; 32]
+    priv world: Option<World> = .None
+    priv opened: u64 = 0
+    priv wishes: Vec<Wish> = []
 }
 
 /// `who` is the key that whoever connected them found them to have.
@@ -109,8 +109,16 @@ pub fn Line.is_ready(l: Line, h: Host) -> bool { l.has == h.pack.hash }
 /// Takes in what they sent, in any pieces. False if it makes no sense, and then the line is to be
 /// closed.
 pub fn Line.receive(mut l: Line, mut h: Host, bytes: [u8]) -> bool {
-    l.inbox.bytes.push_bytes(bytes)
-    (try { while l.inbox.message()? is .Some(m) { l.accept(mut h, m.0, m.1)? } }).is_ok()
+    (try {
+        let at: u64 = 0
+        while true {
+            let step = std.num.min(bytes.len() - at, HEAD + SMALL_MAX)
+            l.inbox.bytes.push_bytes(bytes[at..at + step])
+            at += step
+            while l.inbox.message(false)? is .Some(m) { l.accept(mut h, m.0, m.1)? }
+            if at == bytes.len() { break }
+        }
+    }).is_ok()
 }
 
 priv fn Line.accept(mut l: Line, mut h: Host, kind: u8, body: [u8]) fails { Refused } {
@@ -119,20 +127,26 @@ priv fn Line.accept(mut l: Line, mut h: Host, kind: u8, body: [u8]) fails { Refu
     if l.greeted == (kind == HELLO) { fail Refused {} }
     if kind == HELLO {
         if r.u8() != .Some(FORMAT) { fail Refused {} }
-        l.friend.name = take_text(mut r)?
-        fill(mut r, mut l.knows)?
+        let name = take_text(mut r)?
+        let knows: [u8; 32] = [0; 32]
+        fill(mut r, mut knows)?
+        if !r.is_empty() { fail Refused {} }
+        l.friend.name = move name
+        l.knows = knows
         l.greeted = true
     } else if kind == HAVE {
-        fill(mut r, mut l.has)?
+        let has: [u8; 32] = [0; 32]
+        fill(mut r, mut has)?
+        if !r.is_empty() { fail Refused {} }
+        l.has = has
     } else if kind == ASK {
         let w = Wish { id: take_text(mut r)?, version: take_text(mut r)? }
-        if !is_plain(w.id) || (!w.version.is_empty() && !is_plain(w.version)) || l.wishes.len() == ASKS { fail Refused {} }
+        if !r.is_empty() || !is_plain(w.id) || (!w.version.is_empty() && !is_plain(w.version)) || l.wishes.len() == ASKS { fail Refused {} }
         h.wish(w.id, w.version, l.friend)
         l.wishes.push(move w)
     } else {
         fail Refused {}
     }
-    if !r.is_empty() { fail Refused {} }
 }
 
 /// Adds the next message for them to `out`, or says there is none. Ask again after anything arrived

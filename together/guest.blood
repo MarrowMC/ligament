@@ -1,7 +1,7 @@
 /// A friend's side: whose pack they follow, and what their launcher is to do now.
 namespace together
 
-const SECOND: u64 = 1_000_000_000
+priv const SECOND: u64 = 1_000_000_000
 /// A yes to joining holds this long without the world. After that nobody expects a game to open by
 /// itself, and joining takes a click again.
 pub const PATIENCE: u64 = 900 * SECOND
@@ -35,19 +35,30 @@ pub struct Guest {
     pub follow: Option<Follow> = .None
     pub world: World = .Closed
     pub wishes: Vec<Wish> = []
-    inside: bool = false
+    priv inside: bool = false
     /// What they said yes to goes into the running game.
-    swaps: bool = false
+    priv swaps: bool = false
     /// They want to be in the world, and how long that holds without one.
-    until: Option<u64> = .None
+    priv until: Option<u64> = .None
 
-    linked: bool = false
-    greeted: bool = false
-    told: [u8; 32] = [0; 32]
-    inbox: Inbox = Inbox.new()
+    priv linked: bool = false
+    priv greeted: bool = false
+    priv told: [u8; 32] = [0; 32]
+    priv inbox: Inbox = Inbox.new()
 }
 
-pub fn Guest.new(name: str, move follow: Option<Follow>) -> Guest { Guest { name: name.clone(), follow: move follow } }
+/// Keeps `name` to what `HELLO` allows: at most `TEXT` bytes, with no ASCII control characters.
+priv fn clean_name(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(std.num.min(name.len(), TEXT))
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b >= ' ' && b != 127u8 { out.push_byte(b) }
+    }
+    let s = out.to_str() ?? ""
+    if s.len() <= TEXT { s } else { s[..s.floor_char_boundary(TEXT)].clone() }
+}
+
+pub fn Guest.new(name: str, move follow: Option<Follow>) -> Guest { Guest { name: clean_name(name), follow: move follow } }
 
 pub fn Guest.stage(g: Guest, now: u64) -> Stage {
     let .Some(f) = g.follow else { return .Meeting }
@@ -96,6 +107,7 @@ pub fn Guest.joined(mut g: Guest) {
 /// The player closed the game or called it off, or it could not be done. Nothing starts by itself now.
 pub fn Guest.rest(mut g: Guest) {
     g.inside = false
+    g.swaps = false
     g.until = .None
     let .Some(f) = g.follow.take() else { return }
     f.agreed = false
@@ -106,6 +118,7 @@ pub fn Guest.rest(mut g: Guest) {
 pub fn Guest.settle(mut g: Guest) {
     let .Some(f) = g.follow.take() else { return }
     f.settle()
+    g.wishes.retain { w => !f.seen.grants(w.id, w.version) }
     g.follow = .Some(move f)
 }
 
@@ -113,7 +126,7 @@ pub fn Guest.settle(mut g: Guest) {
 pub fn Guest.suggest(mut g: Guest, id: str, version: str) -> bool {
     g.wishes.retain { w => !(w.answer is .No) || w.id != id }
     let waiting = [w.id.clone() for w in g.wishes if !(w.answer is .No)]
-    if waiting.contains(id) || waiting.len() >= ASKS || !is_plain(id) || (!version.is_empty() && !is_plain(version)) { return false }
+    if id.len() > TEXT || version.len() > TEXT || waiting.contains(id) || waiting.len() >= ASKS || !is_plain(id) || (!version.is_empty() && !is_plain(version)) { return false }
     g.wishes.push(Wish { id: id.clone(), version: version.clone() })
     true
 }
@@ -151,31 +164,41 @@ priv fn Guest.turn(mut g: Guest, world: World, now: u64) {
 /// Takes in what the owner sent, in any pieces. False if it makes no sense or is not their pack, and
 /// then the stream is to be closed.
 pub fn Guest.receive(mut g: Guest, bytes: [u8], now: u64) -> bool {
-    g.inbox.bytes.push_bytes(bytes)
-    (try { while g.inbox.message()? is .Some(m) { g.accept(m.0, m.1, now)? } }).is_ok()
+    (try {
+        let at: u64 = 0
+        while true {
+            let step = std.num.min(bytes.len() - at, LONGEST)
+            g.inbox.bytes.push_bytes(bytes[at..at + step])
+            at += step
+            while g.inbox.message(true)? is .Some(m) { g.accept(m.0, m.1, now)? }
+            if at == bytes.len() { break }
+        }
+    }).is_ok()
 }
 
 priv fn Guest.accept(mut g: Guest, kind: u8, body: [u8], now: u64) fails { Refused } {
     let r = std.bytes.Reader.new(body)
     if kind == PACK {
         let p = Pack.read(body)?
-        g.wishes.retain { w => !p.grants(w.id, w.version) }
         let f = g.follow.take() ?? Follow { seen: p.clone() }
         let theirs = f.hear(move p)
+        if theirs && f.split is .None { g.wishes.retain { w => !f.seen.grants(w.id, w.version) } }
         g.follow = .Some(move f)
         if !theirs { fail Refused {} }
         return
     }
     if kind == WORLD {
-        g.turn(match r.u8() { .Some(0) => World.Closed, .Some(1) => .Coming, .Some(2) => .Open, _ => fail Refused {} }, now)
+        let world: World = match r.u8() { .Some(0) => .Closed, .Some(1) => .Coming, .Some(2) => .Open, _ => fail Refused {} }
+        if !r.is_empty() { fail Refused {} }
+        g.turn(world, now)
     } else if kind == ANSWER {
         let id = take_text(mut r)?
         let yes = r.bool() ?? fail Refused {}
+        if !r.is_empty() { fail Refused {} }
         for w in mut g.wishes { if w.id == id { w.answer = if yes { .Yes } else { .No } } }
     } else {
         fail Refused {}
     }
-    if !r.is_empty() { fail Refused {} }
 }
 
 /// Adds the next message for the owner to `out`, or says there is none. Ask again after anything
@@ -186,7 +209,7 @@ pub fn Guest.send(mut g: Guest, mut out: std.bytes.Bytes) -> bool {
     let body = std.bytes.Bytes.new()
     if !g.greeted {
         body.push_byte(FORMAT)
-        push_text(mut body, g.name)
+        push_text(mut body, clean_name(g.name))
         body.push_bytes(match g.follow { .Some(f) => f.seen.hash, .None => none })
         say(mut out, HELLO, body)
         g.greeted = true

@@ -2,12 +2,12 @@
 /// it must, and is never larger than the window that bounds it.
 namespace wire
 
-const RING_MIN: u64 = 1_024
+priv const RING_MIN: u64 = 1_024
 
-pub struct Ring { bytes: Vec<u8> = [], base: u64 = 0 }
+pub struct Ring { priv bytes: Vec<u8> = [], priv base: u64 = 0 }
 
 /// Makes room for everything from `base` up to `end`.
-@inline fn Ring.hold(mut r: Ring, end: u64) { if end > r.base + r.bytes.len() { r.grow(end) } }
+@inline pub fn Ring.hold(mut r: Ring, end: u64) { if end > r.base + r.bytes.len() { r.grow(end) } }
 
 @cold priv fn Ring.grow(mut r: Ring, end: u64) {
     let old = r.bytes.len()
@@ -23,7 +23,7 @@ pub struct Ring { bytes: Vec<u8> = [], base: u64 = 0 }
 }
 
 /// Writes `data` at its place. `hold` has made room.
-@overflow(wrap) fn Ring.put(mut r: Ring, at: u64, data: [u8]) {
+@overflow(wrap) pub fn Ring.put(mut r: Ring, at: u64, data: [u8]) {
     let dlen = data.len()
     if dlen == 0 { return }
     let cap = r.bytes.len()
@@ -34,7 +34,7 @@ pub struct Ring { bytes: Vec<u8> = [], base: u64 = 0 }
 }
 
 /// Copies `at..at + len` into `out[..len]`.
-@overflow(wrap) fn Ring.take_into(r: Ring, at: u64, len: u64, mut out: [u8]) {
+@overflow(wrap) pub fn Ring.take_into(r: Ring, at: u64, len: u64, mut out: [u8]) {
     if len == 0 { return }
     let cap = r.bytes.len()
     let i = at & (cap - 1)
@@ -44,7 +44,7 @@ pub struct Ring { bytes: Vec<u8> = [], base: u64 = 0 }
 }
 
 /// Adds the bytes `at..at + len` to `out`.
-@overflow(wrap) fn Ring.take(r: Ring, at: u64, len: u64, mut out: std.bytes.Bytes) {
+@overflow(wrap) pub fn Ring.take(r: Ring, at: u64, len: u64, mut out: std.bytes.Bytes) {
     if len == 0 { return }
     let cap = r.bytes.len()
     let i = at & (cap - 1)

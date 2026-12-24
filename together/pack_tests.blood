@@ -1,9 +1,9 @@
 namespace together
 
 /// Ids as long as real ones are.
-const NAMES_OF: [str; 12] = ["mekanism", "refinedstorage", "applied-energistics-2", "jei", "create", "farmers-delight", "sophisticated-backpacks", "botania", "ender-io", "waystones", "immersive-engineering", "journeymap"]
+priv const NAMES_OF: [str; 12] = ["mekanism", "refinedstorage", "applied-energistics-2", "jei", "create", "farmers-delight", "sophisticated-backpacks", "botania", "ender-io", "waystones", "immersive-engineering", "journeymap"]
 
-const SIDES: [Side; 3] = [.Both, .Client, .Server]
+priv const SIDES: [Side; 3] = [.Both, .Client, .Server]
 
 priv fn key_of(n: u8) -> [u8; 32] { [n; 32] }
 
@@ -62,7 +62,7 @@ test "what breaks a rule is not signed in the first place" {
     let long = "a2345678901234567890123456789012345678901234567890123456789012345"
     assert (try pack_of([mod_of("jei", "1"), mod_of("jei", "2")])).is_err()
     assert (try pack_of(many(MODS + 1))).is_err()
-    for bad in ["", "a b", "a/b", "é", "a\nb", long.clone(), "$long$long$long$long$long"] {
+    for bad in ["", ".", "..", "a b", "a/b", "é", "a\nb", long.clone(), "$long$long$long$long$long"] {
         assert (try pack_of([mod_of(bad, "1")])).is_err()
         assert (try pack_of([mod_of("jei", bad)])).is_err()
         assert (try Pack.new(key_of(7u8), [9; 16], "x", bad, [])).is_err()
@@ -121,4 +121,11 @@ test "files the registry builds later do not make it another mod" {
     assert Mod.new("jei", "0.0.3", "both", [code.clone(), art.clone(), windows, linux]).matches(first)
     assert !Mod.new("jei", "0.0.3", "both", [code.clone()]).matches(first)
     assert !Mod.new("jei", "0.0.3", "both", [code, Layer { size: 3, ..art }]).matches(first)
+}
+
+test "a next revision needs the same owner and cannot wrap past the last number" {
+    let p = pack_of(many(1))?
+    assert (try p.next(key_of(8u8), p.name, p.game, many(2))).is_err()
+    let top = sign(key_of(7u8), p.id, std.u64.MAX, p.hash, p.name, p.game, many(1))?
+    assert (try top.next(key_of(7u8), p.name, p.game, many(2))).is_err()
 }

@@ -2,35 +2,36 @@
 namespace reach
 
 /// How often a host shows that it is there, which is also how soon a relay that was restarted knows it.
-const KEEP: u64 = 5 * SECOND
-const ASK_FIRST: u64 = 300 * MS
-const ASK_MOST: u64 = 2 * SECOND
+priv const KEEP: u64 = 5 * SECOND
+priv const ASK_FIRST: u64 = 300 * MS
+priv const ASK_MOST: u64 = 2 * SECOND
 /// How often a guest hears that there is no such room before it is believed. A relay that was just
 /// started knows its hosts again only after `KEEP`.
-const EMPTY: u64 = 6
+priv const EMPTY: u64 = 6
 
 pub struct Place {
     pub relay: std.sys.SocketAddr
     /// The host's private key if we hold the room.
-    key: Option<[u8; 32]>
+    priv key: Option<[u8; 32]>
     /// Whose room it is: the host's public key.
-    host: [u8; 32]
-    cookie: [u8; 16] = [0; 16]
-    theirs: [u8; 32] = [0; 32]
-    proof: [u8; 32] = [0; 32]
+    priv host: [u8; 32]
+    priv cookie: [u8; 16] = [0; 16]
+    priv theirs: [u8; 32] = [0; 32]
+    priv proof: [u8; 32] = [0; 32]
     /// Our address as the relay sees it, once we have our place.
     pub seen: Option<std.sys.SocketAddr> = .None
     pub carries: bool = true
-    link: u32 = 0
+    priv link: u32 = 0
     /// A question is out. Only then is a cookie looked at, or each one could cost us a DH.
-    asked: bool = false
-    asked_at: u64 = 0
-    next: u64 = 0
-    tries: u64 = 0
-    empty: u64 = 0
+    priv asked: bool = false
+    priv asked_at: u64 = 0
+    priv next: u64 = 0
+    priv tries: u64 = 0
+    priv empty: u64 = 0
 }
 
-fn Place.write(mut p: Place, mut out: std.bytes.Bytes, now: u64) {
+/// Writes the next `HOLD` or `ASK` to `out`.
+pub fn Place.write(mut p: Place, mut out: std.bytes.Bytes, now: u64) {
     if p.key is .Some(_) {
         out.push_byte(HOLD)
         out.push_bytes(p.host)
@@ -49,13 +50,14 @@ fn Place.write(mut p: Place, mut out: std.bytes.Bytes, now: u64) {
 }
 
 /// What the relay said about our place.
-@derive(Copy, Eq) enum Seat {
+@derive(Copy, Eq) pub enum Seat {
     Same
     New
     No(Why)
 }
 
-fn Place.hear(mut p: Place, msg: [u8], now: u64) -> Seat {
+/// Reads a message from the relay about our place.
+pub fn Place.hear(mut p: Place, msg: [u8], now: u64) -> Seat {
     let len = msg.len()
     if msg[0] == LOST && len == CARRY_OVER {
         // It forgot us, or our address is another now. Ask again, but not for every packet it returns.
@@ -64,16 +66,19 @@ fn Place.hear(mut p: Place, msg: [u8], now: u64) -> Seat {
         return .Same
     }
     if !p.asked || len < 17 { return .Same }
-    if msg[0] == COOKIE && (len == 17 || len == 49) {
-        p.asked = false
-        p.cookie = load_16(msg, 1)
+    if msg[0] == COOKIE {
+        let want: u64 = if p.key is .Some(_) { 49 } else { 17 }
+        if len != want { return .Same }
         if p.key is .Some(key) {
-            if len != 49 { return .Same }
-            if p.theirs != load_32(msg, 17) {
-                p.theirs = load_32(msg, 17)
-                p.proof = room_key(key, p.theirs) ?? return .Same
+            let theirs = load_32(msg, 17)
+            if p.theirs != theirs {
+                let proof = room_key(key, theirs) ?? return .Same
+                p.theirs = theirs
+                p.proof = proof
             }
         }
+        p.asked = false
+        p.cookie = load_16(msg, 1)
         // At once, unless this goes round in circles.
         if p.tries < 3 { p.next = now }
         return .Same
@@ -89,11 +94,12 @@ fn Place.hear(mut p: Place, msg: [u8], now: u64) -> Seat {
         return .Same
     }
     if msg[0] != GIVEN || len != GIVEN_LEN { return .Same }
+    let (seen, link) = (load_address(msg, 18), std.bytes.load_u32_le(msg, 36))
+    if p.key is .None && link == 0 { return .Same }
     p.asked = false
     p.tries = 0
     p.empty = 0
     p.next = if p.key is .Some(_) { now + KEEP } else { std.u64.MAX }
-    let (seen, link) = (load_address(msg, 18), std.bytes.load_u32_le(msg, 36))
     let same = p.seen == .Some(seen) && p.link == link
     p.seen = .Some(seen)
     p.link = link

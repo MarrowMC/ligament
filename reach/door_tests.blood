@@ -1,9 +1,9 @@
 namespace reach
 
-const RELAY: std.sys.SocketAddr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x09090909 }, port: 443u16 }
+priv const RELAY: std.sys.SocketAddr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x09090909 }, port: 443u16 }
 
 /// A host and guests on links of a relay that is only pretended. What a guest sends is kept in `sent`.
-priv struct Street { host: Host, guests: Vec<Guest> = [], sent: Vec<std.bytes.Bytes> = [], rng: std.rand.Rng, now: u64 = 5_000_000_000, wall: u64 = 1_000 }
+priv struct Street { priv host: Host, priv guests: Vec<Guest> = [], priv sent: Vec<std.bytes.Bytes> = [], priv rng: std.rand.Rng, priv now: u64 = 5_000_000_000, priv wall: u64 = 1_000 }
 
 priv fn random(mut rng: std.rand.Rng) -> [u8; 32] {
     let out: [u8; 32] = [0; 32]
@@ -57,8 +57,8 @@ priv fn Street.decide(mut s: Street, yes: bool) {
 
 priv fn Street.is_in(s: Street, g: u64) -> bool { s.guests[g].node.peers.len() == 1 }
 
-const ADA: [u8; 32] = [7; 32]
-const BOB: [u8; 32] = [8; 32]
+priv const ADA: [u8; 32] = [7; 32]
+priv const BOB: [u8; 32] = [8; 32]
 
 test "a new device waits for the owner, and one that was let in is not asked about again" {
     let s = street(1)
@@ -267,3 +267,111 @@ test "many knocks at once cost little, and a friend still gets in by the cookie"
     // Sixteen a second are looked into, and the others get a cookie for one hash.
     assert answers == 4_000 && cookies > 4_000 - 41 * 17
 }
+
+test "a device blocked while waiting stays out, even with a new link" {
+    let s = street(9)
+    let g = s.dial(ADA, s.host.invite(Terms {}), 1)
+    s.run(1)
+    assert !s.is_in(g) && s.host.door.knocks.len() == 1
+    s.host.block(std.crypto.x25519_public(ADA))
+    assert s.host.door.knocks.is_empty()
+    let open = s.host.invite(Terms { one_use: false, ask_first: false })
+    let again = s.dial(ADA, open, 2)
+    s.run(2)
+    assert s.guests[again].node.over == .Some(.Refused)
+}
+
+test "a carried packet with link zero, a wrong cookie and a zero guest link are ignored" {
+    let s = street(10)
+    let link = s.host.invite(Terms { one_use: false, ask_first: false })
+    let g = s.dial(ADA, link, 1)
+    let out = std.bytes.Bytes.new()
+    assert s.guests[g].send(mut out, s.now) is .Some(_)
+    // Rewrite the carried link number to 0 (which means direct).
+    for i in 1..5 { out.set(i, 0u8) }
+    s.host.receive(RELAY, out, s.now, s.wall)
+    assert s.host.node.peers.is_empty() && s.host.node.letters.is_empty()
+
+    // A host ignores a 17-byte guest cookie and a low-order relay key without losing its state.
+    s.host.node.place.asked = true
+    s.host.node.place.cookie = [4; 16]
+    let short = Vec.filled(17, 9u8)
+    short[0] = COOKIE
+    s.host.receive(RELAY, short, s.now, s.wall)
+    assert s.host.node.place.asked && s.host.node.place.cookie == [4; 16]
+    let low = Vec.filled(49, 0u8)
+    low[0] = COOKIE
+    low[1] = 8u8
+    low[17] = 1u8
+    s.host.receive(RELAY, low, s.now, s.wall)
+    assert s.host.node.place.asked && s.host.node.place.cookie == [4; 16]
+
+    // A guest ignores GIVEN with link 0.
+    s.guests[g].node.place.asked = true
+    s.guests[g].node.place.cookie = [5; 16]
+    let given = std.bytes.Bytes.new()
+    given.push_byte(GIVEN)
+    given.push_bytes([5u8; 16])
+    given.push_byte(1u8)
+    push_address(mut given, RELAY)
+    given.push_u32_le(0u32)
+    s.guests[g].receive(RELAY, given, s.now)
+    assert s.guests[g].node.place.link == 8u32 && s.guests[g].node.place.asked
+}
+
+test "repeated cookies do not spin a guest, and a timed-out guest sends nothing more" {
+    let s = street(11)
+    let g = s.dial(ADA, s.host.invite(Terms { ask_first: false }), 1)
+    assert s.guests[g].due(s.now) >= s.now
+    let out = std.bytes.Bytes.new()
+    let sent: u64 = 0
+    while s.guests[g].send(mut out, s.now) is .Some(_) { sent += 1 }
+    let word = std.bytes.Bytes.new()
+    Way { at: RELAY, link: 8u32 }.open(mut word)
+    say(SAY_COOKIE, s.guests[g].dialling.number, [3; 16], mut word)
+    for _ in 0..10 {
+        s.guests[g].receive(RELAY, word, s.now)
+        while s.guests[g].send(mut out, s.now) is .Some(_) { sent += 1 }
+    }
+    assert sent == 3
+    assert s.guests[g].due(s.now + 10 * SECOND) >= s.now + 10 * SECOND
+    s.now += PATIENCE
+    assert s.guests[g].send(mut out, s.now) is .None
+    assert s.guests[g].node.over == .Some(.NoAnswer)
+}
+
+test "an echo only proves the way it came back over" {
+    let s = street(12)
+    let g = s.dial(ADA, s.host.invite(Terms { ask_first: false }), 1)
+    s.run(2)
+    assert s.is_in(g)
+    let direct = std.sys.SocketAddr.parse("198.51.100.7:4000")?
+    let mark: u64 = 0x1234_5678_9abc_def0
+    s.host.node.peers[0].paths.push(Path { way: Way { at: direct }, mark, born: s.now, next: s.now + SECOND })
+
+    let (key, num) = (s.guests[g].node.peers[0].seal_key, s.host.node.peers[0].number)
+    // Echo carried back over the relay must not prove the direct path.
+    let via_relay = std.bytes.Bytes.new()
+    Way { at: RELAY, link: 8u32 }.open(mut via_relay)
+    via_relay.push_bytes(sealed_echo(key, num, 500, mark))
+    s.host.receive(RELAY, via_relay, s.now + MS, s.wall)
+    assert !s.host.node.peers[0].is_direct()
+
+    // Echo returning directly from that address proves it.
+    s.host.receive(direct, sealed_echo(key, num, 501, mark), s.now + 2 * MS, s.wall)
+    assert s.host.node.peers[0].is_direct()
+}
+priv fn sealed_echo(key: [u8; 32], number: u32, count: u64, mark: u64) -> std.bytes.Bytes {
+    let p = std.bytes.Bytes.new()
+    p.push_u32_le(PROBE.to_u32())
+    p.push_u32_le(number)
+    p.push_u64_le(count)
+    let head = [x for x in p.view_of()]
+    let body = std.bytes.Bytes.with_capacity(BODY)
+    body.push_byte(ECHOES)
+    body.push_u64_le(mark)
+    body.resize(BODY, 0u8)
+    std.crypto.chacha20_poly1305_seal(key, nonce_of(count), head, body, mut p) ?? ()
+    move p
+}
+

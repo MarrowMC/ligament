@@ -1,0 +1,89 @@
+name: Hygiene
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene-gate:
+    name: Hygiene gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify repository hygiene rules
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $utf8 = [System.Text.UTF8Encoding]::new($false, $false)
+          $root = (Get-Location).Path
+          $files = @(git -c core.quotepath=false ls-files)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) {
+            throw "git ls-files returned no tracked files."
+          }
+
+          $emDash = [char]0x2014
+          $userPathRe = [regex]::new('(?i)(?:[a-z]:[\\/]+users[\\/]+|(?<![a-z0-9_])/(?:Users|home)/)(?!<|runner\b|example\b|user\b|username\b|name\b|you\b)[a-z0-9._-]{2,}')
+          $unloadRe = [regex]::new('\b(?:Free' + 'Library|dl' + 'close)\s*\(')
+          $letMutRe = [regex]::new('\blet\s+mut\b')
+          $blockCommentRe = [regex]::new('/\*')
+          $privKeyRe = [regex]::new('-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----')
+          $skipTextExt = [regex]::new('(?i)\.(webp|webm|png|woff2?|ttf|otf|ico|icns|jpg|jpeg|gif|pdf|svg|mp4|mp3|m4a|wav|ogg)$')
+          $forbiddenExt = [regex]::new('(?i)\.(dll|exe|so|dylib|jar|class|wasm|zip|pdb|lib|exp|o|obj|a|clot|marrow|gbin|mvid|db|tar|gz|tgz|7z|rar|dmg|msi|appimage|deb|rpm|log|pem|key|keys|signed|p12|pfx|keystore)$')
+          $forbiddenDir = [regex]::new('(?i)(^|/)(node_modules|pack-noise|\.toolchain|\.marrow|\.blood|target|dist|out)/')
+          $forbiddenName = [regex]::new('(?i)(^|/)(\.env(\.(?!example$).+)?|control\.json|accounts\.json)$')
+
+          $violations = [System.Collections.Generic.List[string]]::new()
+
+          foreach ($rel in $files) {
+            $norm = $rel -replace '\\', '/'
+            if ($forbiddenDir.IsMatch($norm) -or $forbiddenExt.IsMatch($norm)) {
+              $violations.Add("[forbidden_binary_or_dir] $norm")
+              continue
+            }
+            if ($forbiddenName.IsMatch($norm)) {
+              $violations.Add("[forbidden_secret_file] $norm")
+              continue
+            }
+            if ($skipTextExt.IsMatch($norm)) { continue }
+
+            $full = Join-Path $root $rel
+            $text = [System.IO.File]::ReadAllText($full, $utf8)
+            if ($text.IndexOf($emDash) -ge 0) {
+              $violations.Add("[em_dash] $norm contains U+2014")
+            }
+            if ($norm -ne '.github/workflows/hygiene.yml' -and $privKeyRe.IsMatch($text)) {
+              $violations.Add("[private_key] $norm appears to contain a private key block")
+            }
+            if ($norm -ne '.github/workflows/hygiene.yml' -and $userPathRe.IsMatch($text)) {
+              $m = $userPathRe.Match($text).Value
+              $violations.Add("[hardcoded_user_path] $norm matches '$m'")
+            }
+            if ($norm -match '\.(c|h|m|mm|cpp|rs|blood|java)$' -and $unloadRe.IsMatch($text)) {
+              $violations.Add("[cdylib_unload] $norm calls FreeLibrary/dlclose")
+            }
+            if ($norm -match '\.blood$') {
+              $stripped = [regex]::Replace($text, '//[^\r\n]*', '')
+              if ($letMutRe.IsMatch($stripped)) {
+                $violations.Add("[blood_let_mut] $norm uses 'let mut'")
+              }
+              if ($blockCommentRe.IsMatch($stripped)) {
+                $violations.Add("[blood_block_comment] $norm uses '/*'")
+              }
+            }
+          }
+
+          if ($violations.Count -gt 0) {
+            foreach ($v in $violations) { Write-Host "##[error]$v" }
+            throw "Hygiene gate failed with $($violations.Count) violation(s)."
+          }
+          Write-Host "Hygiene gate passed ($($files.Count) tracked files checked)."

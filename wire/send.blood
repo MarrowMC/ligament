@@ -1,9 +1,9 @@
 /// What goes out, and when.
 namespace wire
 
-const PLAIN_MAX: u64 = DATAGRAM - HEAD - TAG
+priv const PLAIN_MAX: u64 = DATAGRAM - HEAD - TAG
 
-@cold fn grow_scratch(mut b: std.bytes.Bytes) { b.resize(PLAIN_MAX, 0u8) }
+@cold priv fn grow_scratch(mut b: std.bytes.Bytes) { b.resize(PLAIN_MAX, 0u8) }
 
 /// Adds the next datagram to `out`, or says there is none for now. Call it until there is none, after
 /// anything arrived or was written, and again at `due`.
@@ -93,16 +93,25 @@ priv fn Session.pick_work(s: Session) -> (Option<u64>, Option<u64>) {
     let top = s.seen.top()
     out[at] = ACK
     std.bytes.store_u64_le_slice(mut out, at + 1, top - 1)
-    std.bytes.store_u32_le_slice(mut out, at + 9, (now.saturating_sub(s.newest_at) / 1_000).to_u32())
-    out[at + 13] = n.to_u8()
+    let held = std.num.min(now.saturating_sub(s.newest_at) / 1_000, 0xffff_ffff)
+    std.bytes.store_u32_le_slice(mut out, at + 9, held.to_u32())
+    let count_at = at + 13
+    let wrote: u64 = 0
     at += 14
     for k in 1..=n {
         let one = s.seen.spans[len - k]
-        std.bytes.store_u32_le_slice(mut out, at, (top - one.to).to_u32())
-        std.bytes.store_u32_le_slice(mut out, at + 4, std.num.min(one.to - one.from, 0xffff_ffff).to_u32())
+        let gap = top - one.to
+        // Older runs cannot be named once a gap or run no longer fits in u32.
+        if gap > 0xffff_ffff { break }
+        let run = one.to - one.from
+        std.bytes.store_u32_le_slice(mut out, at, gap.to_u32())
+        std.bytes.store_u32_le_slice(mut out, at + 4, std.num.min(run, 0xffff_ffff).to_u32())
         at += 8
+        wrote += 1
+        if run > 0xffff_ffff { break }
         top = one.from
     }
+    out[count_at] = wrote.to_u8()
     s.owed = 0
     s.owe_at = std.u64.MAX
 }

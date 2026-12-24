@@ -7,8 +7,8 @@ looked for beside it, and taken when an answer has come back over it.
 **Nobody has audited this.** Blood's `std.crypto` is unaudited, and so is what is built on it here and in
 [`wire`](../wire). Do not trust it with anything that would hurt to lose.
 
-`Host` and `Guest` have no socket, clock or random source. `Live` and `Tunnel` are the thin part that has:
-one thread, one UDP socket, and the game's own TCP connections, one stream for each. The loop of a program
+`Host` and `Guest` have no socket, clock or random source. `Live`, `Tunnel` and `resolve_relay` are the thin part that has:
+one thread, one IPv4 UDP socket, DNS lookup for `host:port` relays, and the game's own TCP connections, one stream for each. The loop of a program
 is four lines:
 
 ```blood

@@ -8,7 +8,7 @@ friends. The relay cannot read it, but it does see their addresses, when they pl
 
 ## Run it
 
-With Blood 0.0.21, from the top of the repository:
+With Blood 0.0.22, from the top of the repository:
 
 ```sh
 blood build relay.main --release --opt s -o out/relay      # out/relay.exe on Windows

@@ -15,10 +15,10 @@ namespace reach
     pub until: u32 = 0
 }
 
-const LINK: str = "https://marrowmc.com/join#"
-const VERSION: u8 = 1u8
-const INVITE: u64 = 70
-const WRITTEN: u64 = 94
+priv const LINK: str = "https://marrowmc.com/join#"
+priv const VERSION: u8 = 1u8
+priv const INVITE: u64 = 70
+priv const WRITTEN: u64 = 94
 
 pub fn Invite.is_over(i: Invite, wall: u64) -> bool { i.terms.until != 0 && wall >= i.terms.until }
 
@@ -40,8 +40,8 @@ pub fn Invite.parse(text: str) -> Option<Invite> {
         let end = from
         while end < text.len() && is_link_byte(text.byte(end)) { end += 1 }
         if end - from != WRITTEN { continue }
-        let b = std.enc.base64_decode_vec(std.bytes.of_str(text).view_of()[from..end], .UrlNoPad) ?? continue
-        if b[0] != VERSION || b[1] > 3 { continue }
+        let b = std.enc.base64_decode_vec(text[from..end], .UrlNoPad) ?? continue
+        if b.len() != INVITE || b[0] != VERSION || b[1] > 3 { continue }
         return .Some(Invite {
             host: load_32(b, 2), secret: load_32(b, 34)
             terms: Terms { one_use: b[1] & 1 != 0, ask_first: b[1] & 2 != 0, until: std.bytes.load_u32_le(b, 66) }

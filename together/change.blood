@@ -73,7 +73,7 @@ pub fn Follow.change(f: Follow, mine: Mine, facts: Vec<Fact>) -> Change {
                 c.asks.push(std.text.join(facts[i].asks, ", "))
             }
             c.moves(was, m, facts[i].live && !facts[i].reaches_out)
-            c.left += facts[i].left
+            c.left = c.left.saturating_add(facts[i].left)
             if facts[i].reaches_out && !mine.trusted.contains(m.id) { c.outside.push(m.id.clone()) }
         } else {
             c.lost.push(m.id.clone())
@@ -162,8 +162,8 @@ pub fn Change.line(c: Change, name: str -> str) -> str {
     std.text.join(said, "; ")
 }
 
-const LETS: str = "lets "
-const MORE: str = " do more"
+priv const LETS: str = "lets "
+priv const MORE: str = " do more"
 
 /// Gravest first.
 priv fn Change.parts(c: Change) -> [(str, view Vec<str>, str); 6] {
@@ -189,12 +189,12 @@ priv fn short(name: str) -> str {
 }
 
 priv fn size(bytes: u64) -> str {
-    let mb = (bytes + 524_288) / 1_048_576
+    let mb = bytes.saturating_add(524_288) / 1_048_576
     if mb < 1_024 { "${std.num.max(mb, 1)} MB" } else { "${mb / 1_024}.${mb % 1_024 * 10 / 1_024} GB" }
 }
 
 /// Which of two versions is the later one, the way semantic versioning orders them.
-fn rank(a: str, b: str) -> Ordering {
+priv fn rank(a: str, b: str) -> Ordering {
     let (x, early) = halves(a)
     let (y, late) = halves(b)
     let core = rank_parts(x, y)
