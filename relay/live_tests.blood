@@ -93,7 +93,6 @@ priv fn Table.shut(mut t: Table, fd: std.os.Fd, world: std.os.Fd, n: u64) needs 
 /// A connection of the game's to the guest's port, and where it comes out at the world.
 priv fn Table.dial(mut t: Table, fd: std.os.Fd, game: std.os.Fd, world: std.os.Fd) -> std.os.Fd needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     std.sys.Net.set_nonblocking(game, true)?
-    // The other side hears of a stream with its first byte.
     std.sys.Net.send(game, b"!")?
     t.until(fd, { t => t.at_host.tunnel.pipes.len() == 1 && !t.at_host.tunnel.pipes[0].connecting })?
     std.sys.Net.accept_nonblocking(world)?
@@ -138,12 +137,13 @@ priv fn Table.talk(mut t: Table, fd: std.os.Fd, world: std.os.Fd) needs { std.sy
     t.until(fd, { t => t.at_host.tunnel.pipes.is_empty() && t.at_guest.tunnel.pipes.is_empty() })?
 }
 
-/// A friend's program that opens far more streams than a game, and a host's that opens one at all.
+/// A friend's program that opens far more streams than a game, or for things nobody knows, and a host's
+/// that opens one at all.
 priv fn Table.flood(mut t: Table, fd: std.os.Fd, world: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let ids: Vec<u16> = []
     for _ in 0..20 {
         let id = t.guest.node.peers[0].session.open(false) ?? break
-        let _ = t.guest.node.peers[0].session.write(id, b"!")
+        let _ = t.guest.node.peers[0].session.write(id, if ids.len() % 3 == 0 { b"?" } else { b"\x01" })
         ids.push(id)
     }
     assert ids.len() == 20

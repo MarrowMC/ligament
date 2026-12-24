@@ -1,5 +1,6 @@
 /// The game's own connections, carried over a friend's streams, one stream for each. The friend's game
-/// connects to a port on their machine, and here the host's opened world is connected to on ours.
+/// connects to a port on their machine, and here the host's opened world is connected to on ours. What
+/// else a stream can be for is in `talk.blood`.
 ///
 /// Nothing piles up: what the game sends is only read when the stream has room, and a stream is only
 /// read when the game took what came before, which is what lets the other side send more.
@@ -7,9 +8,6 @@ namespace reach
 
 const LISTENER: u64 = 1
 const CHUNK: u64 = 16_384
-/// Connections of one friend at once. The game needs one, and one more for a moment to look at the list of
-/// worlds. A stream can make us hold 1.5 MiB, so seven friends who mean harm come to 42 MiB.
-const PIPES: u64 = 4
 /// Chunks for one connection before the next has its turn.
 const CHUNKS: u64 = 16
 
@@ -71,7 +69,7 @@ pub fn Live.pump(mut l: Live, mut n: Node) needs { std.sys.Net, std.sys.Poll } {
         }
     }
     l.ready.clear()
-    for k in 0..n.peers.len() { if n.peers[k].arrived { l.greet(mut n.peers[k]) } }
+    for k in 0..n.peers.len() { if n.peers[k].arrived { l.greet(mut n.peers[k], n.config.talks) } }
     let i: u64 = 0
     while i < l.tunnel.pipes.len() {
         let peer = l.tunnel.pipes[i].peer
@@ -87,33 +85,27 @@ pub fn Live.pump(mut l: Live, mut n: Node) needs { std.sys.Net, std.sys.Poll } {
 }
 
 /// New connections: what the game opened here, or the streams a friend opened there.
-priv fn Live.greet(mut l: Live, mut p: Peer) needs { std.sys.Net } {
+priv fn Live.greet(mut l: Live, mut p: Peer, talks: bool) needs { std.sys.Net } {
     if l.tunnel.listener is .Some(raw) {
         while l.accept(raw) is .Some(fd) {
             let id: Option<u16> = if l.count(p.number) < PIPES { p.session.open(false) } else { .None }
-            if id is .Some(id) { l.join(fd, p.number, id, false) } else { close(fd) }
+            if id is .Some(id) {
+                let _ = p.session.write(id, [GAME])
+                l.join(fd, p.number, id, false)
+            } else {
+                close(fd)
+            }
         }
     }
-    // A guest's streams are the even ones. A host opens none, so what comes from one is given up here.
-    let theirs = if l.tunnel.game is .Some(_) { 0u16 } else { 1u16 }
-    p.session.open_streams(mut l.tunnel.ids)
-    let next = p.fresh
+    p.sort(talks, l.count(p.number), mut l.tunnel.ids)
+    let game = l.tunnel.game ?? return
     for id in l.tunnel.ids {
-        // Each is looked at once, however long it stays.
-        if id % 2 != theirs || id < p.fresh { continue }
-        next = std.num.max(next, id + 2)
-        if l.tunnel.game is .None || l.count(p.number) >= PIPES {
-            p.session.drop(id)
-            continue
-        }
-        let game = l.tunnel.game ?? break
         match try std.sys.Net.connect_start(game) {
             .Ok(.Connected { fd }) => l.join(std.os.into_raw(move fd), p.number, id, false)
             .Ok(.InProgress { fd }) => l.join(std.os.into_raw(move fd), p.number, id, true)
             .Err(_) => p.session.drop(id)
         }
     }
-    p.fresh = next
 }
 
 priv fn Live.count(l: Live, peer: u32) -> u64 {

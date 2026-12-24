@@ -26,6 +26,8 @@ pub struct Config {
     pub hidden: bool = false
     /// Where we can be reached at home, without the relay's help.
     pub near: Vec<std.sys.SocketAddr> = []
+    /// For a host: friends may begin a talk. Whoever sets this has to hear what is said in them.
+    pub talks: bool = false
 }
 
 priv struct Letter { way: Way, bytes: std.bytes.Bytes }
@@ -168,6 +170,9 @@ priv fn Node.part(mut n: Node, now: u64) {
         }
     }
 }
+
+/// Says goodbye to everyone, with what `send` hands out next, so that nobody waits for us.
+pub fn Node.leave(mut n: Node) { for p in mut n.peers { p.session.leave() } }
 
 priv fn Node.due(n: Node, now: u64) -> u64 {
     if !n.letters.is_empty() || n.over is .Some(_) { return now }

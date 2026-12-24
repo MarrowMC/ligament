@@ -1,3 +1,6 @@
 .blood/
 out/
 *.exe
+# Keys that nobody else should have.
+*.keys
+*.signed

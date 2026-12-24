@@ -67,11 +67,12 @@ pub fn Session.due(s: Session, now: u64) -> u64 {
     s.again(s.flight[s.first & (s.flight.len() - 1)])
 }
 
-/// The stream whose turn it is (the game's before files, round-robin) and any stream with a word.
+/// The stream whose turn it is (the game's before files, round-robin) and any stream with a word. Files
+/// leave a part of the window free, or the game would wait for an answer whenever one had filled it.
 priv fn Session.pick_work(s: Session) -> (Option<u64>, Option<u64>) {
     let n = s.streams.len()
     if n == 0 { return (.None, .None) }
-    if n == 1 { return (if s.streams[0].has_data() { .Some(0) } else { .None }, if s.streams[0].word != PADDING { .Some(0) } else { .None }) }
+    if n == 1 { return (if s.streams[0].has_data() && (!s.streams[0].bulk || s.pace.has_spare()) { .Some(0) } else { .None }, if s.streams[0].word != PADDING { .Some(0) } else { .None }) }
     let (first, bulk, word): (Option<u64>, Option<u64>, Option<u64>) = (.None, .None, .None)
     let i = if s.turn < n { s.turn } else { 0 }
     for _ in 0..n {
@@ -83,7 +84,7 @@ priv fn Session.pick_work(s: Session) -> (Option<u64>, Option<u64>) {
         i += 1
         if i == n { i = 0 }
     }
-    (if first is .Some(_) { first } else { bulk }, word)
+    (if first is .Some(_) || !s.pace.has_spare() { first } else { bulk }, word)
 }
 
 @overflow(wrap) priv fn Session.put_ack(mut s: Session, mut out: [u8], mut at: u64, now: u64) requires out.len == PLAIN_MAX {

@@ -1,0 +1,116 @@
+/// The owner's pack as a list in a text file, until a launcher keeps it for them:
+///
+///     name Alex's pack
+///     game 26.4.1
+///     mod bloodstream 0.0.1 client
+///     layer code 3818a1996bd5db5663357cbc68305fdb6b26af0777bbd29a9f78238d2f1995db 66371
+///
+/// A mod is its id, version and side, and under it stand the kind, `blake3` and size of each layer that the
+/// registry has for that version. A line that begins with `#` is skipped. Beside the list, in a file with
+/// `.signed` after its name, is what the next revision has to follow: the owner's key 32 | the newest pack.
+namespace ligament
+
+/// Why there is no pack, for the owner to read.
+struct NoPack { why: str }
+
+struct Signer { list: str, key: [u8; 32], last: Option<together.Pack> = .None }
+
+priv struct List { name: str = "", game: str = "", mods: Vec<together.Mod> = [] }
+
+priv struct Entry { id: str, version: str, side: str, layers: Vec<together.Layer> = [] }
+
+/// What the registry adds for each system later does not count, so a mod needs one that does.
+priv fn Entry.done(e: Entry) -> together.Mod fails { NoPack } {
+    if !e.layers.any({ l => !l.kind.starts_with("clot-") }) { fail NoPack { why: "${e.id} has no layer of kind code" } }
+    together.Mod.new(e.id, e.version, e.side, e.layers)
+}
+
+priv fn is_sum(text: str) -> bool { text.len() == 64 && std.bytes.of_str(text).all({ b => std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f') }) }
+
+priv fn List.read(text: str) -> List fails { NoPack } {
+    let l = List {}
+    let open: Option<Entry> = .None
+    let n: u64 = 0
+    for line in std.text.lines(text) {
+        n += 1
+        let w = std.text.split_whitespace(line)
+        if w.is_empty() || w[0].starts_with("#") { continue }
+        let bad = NoPack { why: "line $n is not understood: ${line.trim()}" }
+        if w[0] == "name" && w.len() > 1 {
+            l.name = std.text.join(w.view_of()[1..].to_vec(), " ")
+        } else if w[0] == "game" && w.len() == 2 {
+            l.game = w[1].clone()
+        } else if w[0] == "mod" && w.len() == 4 && (w[3] == "both" || w[3] == "client" || w[3] == "server") {
+            if open.take() is .Some(e) { l.mods.push(e.done()?) }
+            open = .Some(Entry { id: w[1].clone(), version: w[2].clone(), side: w[3].clone() })
+        } else if w[0] == "layer" && w.len() == 4 && is_sum(w[2]) {
+            let e = open.take() ?? fail bad
+            e.layers.push(together.Layer { kind: w[1].clone(), blake3: w[2].clone(), size: std.num.parse_u64(w[3]) ?? fail bad })
+            open = .Some(move e)
+        } else {
+            fail bad
+        }
+    }
+    if open.take() is .Some(e) { l.mods.push(e.done()?) }
+    l
+}
+
+/// What was signed before, or a new key.
+fn Signer.open(list: str) -> Signer needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, NoPack } {
+    let kept = "$list.signed"
+    if !std.sys.Fs.exists(kept)? { return Signer { list: list.clone(), key: seed()? } }
+    let b = std.sys.Fs.read_regular_bounded(kept, 32 + together.PACK_MAX)?
+    let broken = "$kept is not whole. Put it back from a copy: without it your friends cannot follow this pack any more"
+    if b.len() < 32 { fail NoPack { why: broken } }
+    let last = together.Pack.read(b.view_of()[32..]) ?? fail NoPack { why: broken }
+    let key = reach.load_32(b, 0)
+    if std.crypto.ed25519_public(key) != last.owner { fail NoPack { why: broken } }
+    Signer { list: list.clone(), key, last: .Some(move last) }
+}
+
+/// Signs the list as it is now, and keeps that. False if it still says what it said.
+fn Signer.next(mut s: Signer) -> bool needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, NoPack } {
+    let text = std.bytes.to_str(std.sys.Fs.read_regular_bounded(s.list, 1 << 20)?) ?? fail NoPack { why: "${s.list} is not a text file" }
+    let p = s.sign(List.read(text)?, reach.load_16(seed()?, 0))? ?? return false
+    let out = s.key.to_vec()
+    for b in p.signed { out.push(b) }
+    std.sys.Fs.write("${s.list}.signed", out)?
+    s.last = .Some(move p)
+    true
+}
+
+/// `id` is for a pack that begins here.
+priv fn Signer.sign(s: Signer, move l: List, id: [u8; 16]) -> Option<together.Pack> fails { NoPack } {
+    let refused = NoPack { why: "a pack needs a name, a game and each mod once, with ids and versions of letters, digits, dots, plus and minus" }
+    let .Some(last) = s.last else { return .Some(together.Pack.new(s.key, id, l.name, l.game, l.mods) ?? fail refused) }
+    let next = (last.next(s.key, l.name, l.game, l.mods) ?? fail refused) ?? return .None
+    if !change_to(last, next).is_possible() { fail NoPack { why: "that is an older Minecraft, which cannot open the worlds there are. It takes a list of its own" } }
+    .Some(move next)
+}
+
+const SUM: str = "3818a1996bd5db5663357cbc68305fdb6b26af0777bbd29a9f78238d2f1995db"
+const LIST: str = "# Alex\n\nname Alex's  pack\ngame 26.4.1\nmod jei 1.0.0 both\nlayer code $SUM 12\nlayer clot-linux-x86_64 $SUM 13\nmod bloodstream 0.0.1 client\nlayer code $SUM 66371\n"
+
+test "a list is what the registry says of each mod, and a line that is wrong is named" {
+    let l = List.read(LIST)?
+    assert l.name == "Alex's pack" && l.game == "26.4.1" && l.mods.len() == 2
+    assert l.mods[1] == together.Mod.new("bloodstream", "0.0.1", "client", [together.Layer { kind: "code", blake3: SUM, size: 66_371 }])
+    for (more, why) in [("mod a 1", "line 10 is not"), ("mod a 1 nobody", "line 10 is not"), ("layer code abc 1", "line 10 is not"), ("layer code $SUM many", "line 10 is not"), ("mods", "line 10 is not"), ("mod a 1 both", "a has no layer"), ("mod a 1 both\nlayer clot-x $SUM 1", "a has no layer")] {
+        let said = try { let _ = List.read("$LIST$more")?; "" } catch { NoPack { why: w } => w }
+        assert said.starts_with(why)
+    }
+    let early = try { let _ = List.read("layer code $SUM 1")?; "" } catch { NoPack { why: w } => w }
+    assert early.starts_with("line 1 is not")
+}
+
+test "a list that changed is the next revision of the same pack, and one that did not is none" {
+    let s = Signer { list: "", key: [7; 32] }
+    let first = s.sign(List.read(LIST)?, [1; 16])? ?? fail NoPack { why: "" }
+    s.last = .Some(first.clone())
+    assert s.sign(List.read("$LIST\n# more")?, [2; 16])? is .None
+    let second = s.sign(List.read("${LIST}mod zoom 1 client\nlayer code $SUM 1")?, [2; 16])? ?? fail NoPack { why: "" }
+    assert second.id == first.id && second.revision == 2 && second.before == first.hash && second.mods.len() == 3
+    for bad in ["${LIST}mod jei 2 both\nlayer code $SUM 1", LIST.replace("26.4.1", "26.3"), LIST.replace("game 26.4.1", "")] {
+        assert (try s.sign(List.read(bad)?, [2; 16])).is_err()
+    }
+}

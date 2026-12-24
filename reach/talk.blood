@@ -1,0 +1,87 @@
+/// What a friend's streams are for. A guest opens them, and the first byte of each says it:
+///
+/// | Byte | What follows |
+/// | --- | --- |
+/// | 1 | A connection of the game's |
+/// | 2 | The talk: what the two programs say to each other beside the game. A session has one |
+///
+/// Any other is given up by itself, and so is a second talk or one that the host does not want. The
+/// session goes on. What is said in the talk is up to the program. It waits for the game's streams on
+/// both sides, so however much it is, the game does not wait for it.
+namespace reach
+
+const GAME: u8 = 1u8
+const TALK: u8 = 2u8
+/// Connections of one friend at once. The game needs one, and one more for a moment to look at the list of
+/// worlds. A stream can make us hold 1.5 MiB, so seven friends who mean harm come to 53 MiB with their talks.
+const PIPES: u64 = 4
+
+/// Finds out what the streams that they opened are for, and leaves in `games` the new ones for the game.
+/// `busy` is how many of those there are already. A host opens none, so what comes from one is given up.
+fn Peer.sort(mut p: Peer, talks: bool, busy: u64, mut games: Vec<u16>) {
+    p.session.open_streams(mut games)
+    let (theirs, next): (u16, u16) = (if p.dialled { 1 } else { 0 }, p.fresh)
+    for id in games {
+        // Each is met once, however long it stays.
+        if id % 2 != theirs || id < p.fresh { continue }
+        next = std.num.max(next, id + 2)
+        p.unsaid.push(id)
+    }
+    p.fresh = next
+    games.clear()
+    // Those that have not said are held to the same number, with a place for the talk until it is there.
+    let most = PIPES + if p.talked { 0 } else { 1 }
+    let i: u64 = 0
+    let first = std.bytes.Bytes.new()
+    while i < p.unsaid.len() {
+        let id = p.unsaid[i]
+        first.clear()
+        if !p.dialled && p.session.read(id, mut first, 1) == 0 && p.session.flow(id) is .More && i + busy + games.len() < most {
+            // Its first byte is still on the road.
+            i += 1
+            continue
+        }
+        let what = if first.is_empty() { 0u8 } else { first.byte(0) }
+        if what == GAME && busy + games.len() < PIPES {
+            games.push(id)
+        } else if what == TALK && talks && !p.talked {
+            p.talk = .Some(id)
+            p.talked = true
+            p.session.set_bulk(id)
+        } else {
+            p.session.drop(id)
+        }
+        let _ = p.unsaid.try_remove(i)
+    }
+}
+
+/// For a guest: begins the talk. False if this session has had one. A host that wants none gives it up,
+/// and then `hear_talk` says that it is over.
+pub fn Peer.open_talk(mut p: Peer) -> bool {
+    if p.talked { return false }
+    let id = p.session.open(true) ?? return false
+    let _ = p.session.write(id, [TALK])
+    p.talk = .Some(id)
+    p.talked = true
+    true
+}
+
+/// Whether there is a talk now. A host's begins when the guest does.
+pub fn Peer.talks(p: Peer) -> bool { p.talk is .Some(_) }
+
+/// Adds what they said to `out`. False once the talk is over, which it is for good in this session.
+pub fn Peer.hear_talk(mut p: Peer, mut out: std.bytes.Bytes) -> bool {
+    let id = p.talk ?? return false
+    if p.session.read(id, mut out, wire.WINDOW) > 0 || p.session.flow(id) is .More { return true }
+    p.end_talk()
+    false
+}
+
+/// Bytes that `say` takes now.
+pub fn Peer.talk_room(p: Peer) -> u64 { if p.talk is .Some(id) { p.session.room(id) } else { 0 } }
+
+/// Says something, or as much of it as there is room for.
+pub fn Peer.say(mut p: Peer, bytes: [u8]) -> u64 { if p.talk is .Some(id) { p.session.write(id, bytes) } else { 0 } }
+
+/// Ends the talk, whatever is still in it. The game goes on.
+pub fn Peer.end_talk(mut p: Peer) { if p.talk.take() is .Some(id) { p.session.drop(id) } }

@@ -1,0 +1,334 @@
+/// An owner and friends with everything between them: the pack, the talk, the sessions and the relay. Only
+/// the road is pretend. It loses, delays and reorders, and does the same again for the same seed.
+namespace ligament
+
+priv struct Parcel { at: u64, from: std.sys.SocketAddr, to: std.sys.SocketAddr, bytes: std.bytes.Bytes }
+
+/// A friend's program, and whether it is running and heard.
+priv struct Sam { key: [u8; 32], guest: reach.Guest, follower: Follower, home: std.sys.SocketAddr, hidden: bool }
+
+priv struct World {
+    relay: relay.Relay
+    host: reach.Host
+    owner: Owner
+    link: reach.Invite
+    sams: Vec<Sam> = []
+    parcels: Vec<Parcel> = []
+    rng: std.rand.Rng
+    now: u64 = 5_000_000_000
+    loss: u64 = 0
+    jitter: u64 = 0
+    /// Nothing arrives at all.
+    dead: bool = false
+    direct: u64 = 0
+    /// The game's streams the host has met, and what they brought.
+    games: Vec<u16> = []
+    knocks: u64 = 0
+}
+
+const OWNERS: [u8; 32] = [7; 32]
+
+priv fn at(ip: u32, port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), port) }
+priv fn relays() -> std.sys.SocketAddr { at(0x09090909, 443u16) }
+
+priv fn random(mut rng: std.rand.Rng) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = rng.below(256).to_u8() }
+    out
+}
+
+priv fn mods(n: u64) -> Vec<together.Mod> { [together.Mod.new("mod-$i", "1.0.0", "both", [together.Layer { kind: "code", blake3: "$i", size: 1_000 }]) for i in 0..n] }
+
+/// As many mods as a pack takes, with names as long as they may be.
+priv fn full(first: str) -> Vec<together.Mod> {
+    let long = "x".repeat(together.TEXT - 4)
+    [together.Mod.new("${if i == 0 { first } else { "${1_000 + i}" }}${long}", "1.0-${"y".repeat(together.TEXT - 4)}", "both", [together.Layer { kind: "code", blake3: "$i", size: 1 }]) for i in 0..together.MODS]
+}
+
+priv fn world(seed: u64, talks: bool) -> World fails { together.Refused } {
+    let rng = std.rand.seeded(seed + 1)
+    let host = reach.Host.new(random(mut rng), random(mut rng), reach.Config { relay: relays(), near: [], talks })
+    let pack = together.Pack.new(OWNERS, [9; 16], "Alex's pack", "26.4.1", mods(3))?
+    let w = World {
+        relay: relay.Relay.new(relay.Config {}, random(mut rng))
+        link: host.invite(reach.Terms { one_use: false, ask_first: false })
+        host: move host, owner: Owner.new(together.Host { pack: move pack }), rng: move rng
+    }
+    w.owner.host.turn(.Open)
+    w
+}
+
+priv fn World.dial(mut w: World, key: [u8; 32], name: str, hidden: bool) -> reach.Guest fails { wire.Refused } {
+    w.knocks += 1
+    reach.Guest.new(key, random(mut w.rng), w.link, name, w.knocks, reach.Config { relay: relays(), hidden })?
+}
+
+priv fn World.join(mut w: World, name: str, hidden: bool) -> u64 fails { wire.Refused } {
+    let key = random(mut w.rng)
+    let i = w.sams.len()
+    w.sams.push(Sam { key, guest: w.dial(key, name, hidden)?, follower: Follower.new(together.Guest.new(name, .None)), home: at(0x02020202 + i.to_u32(), 5_000u16), hidden })
+    i
+}
+
+/// The same device comes back. Their launcher still knows what it knew.
+priv fn World.again(mut w: World, i: u64) fails { wire.Refused } {
+    let (key, hidden) = (w.sams[i].key, w.sams[i].hidden)
+    w.sams[i].guest = w.dial(key, "Sam again", hidden)?
+}
+
+priv fn World.put(mut w: World, from: std.sys.SocketAddr, to: std.sys.SocketAddr, bytes: [u8]) {
+    if w.dead || w.rng.below(1_000) < w.loss { return }
+    if to != relays() && from != relays() { w.direct += 1 }
+    let wait = 15_000_000 + if w.jitter > 0 { w.rng.below(w.jitter) } else { 0 }
+    let own = std.bytes.Bytes.with_capacity(bytes.len())
+    own.push_bytes(bytes)
+    w.parcels.push(Parcel { at: w.now + wait, from, to, bytes: move own })
+}
+
+priv fn home() -> std.sys.SocketAddr { at(0x01010101, 5_000u16) }
+
+/// Moves on to the next moment at which something happens, but not past `until`.
+priv fn World.step(mut w: World, until: u64) -> bool {
+    let out = std.bytes.Bytes.with_capacity(reach.LARGEST)
+    let games: Vec<u16> = []
+    // What `reach.Live` does in a program, without the game's sockets.
+    for p in mut w.host.node.peers {
+        if !p.arrived { continue }
+        p.sort(w.host.node.config.talks, w.games.len(), mut games)
+        for id in games { w.games.push(id) }
+    }
+    w.owner.turn(mut w.host.node)
+    while w.host.send(mut out, w.now) is .Some(to) { w.put(home(), to, out) }
+    let next = std.num.min(w.host.due(w.now), std.num.max(w.relay.due(), w.now))
+    for i in 0..w.sams.len() {
+        w.sams[i].follower.turn(mut w.sams[i].guest.node, w.now)
+        while w.sams[i].guest.send(mut out, w.now) is .Some(to) { w.put(w.sams[i].home, to, out) }
+        if w.sams[i].guest.node.over is .None { next = std.num.min(next, w.sams[i].guest.due(w.now)) }
+    }
+    for p in w.parcels { next = std.num.min(next, p.at) }
+    if next > until { w.now = until; return false }
+    w.now = std.num.max(next, w.now + 1_000)
+    w.relay.sweep(w.now)
+    let i: u64 = 0
+    while i < w.parcels.len() {
+        if w.parcels[i].at > w.now { i += 1; continue }
+        let p = w.parcels.try_remove(i) ?? return false
+        if p.to == relays() {
+            match w.relay.receive(p.from, p.bytes, w.now, mut out) {
+                .Nothing => ()
+                .Answer => w.enter(relays(), p.from, out)
+                .Pass(to) => w.enter(relays(), to, p.bytes)
+            }
+        } else {
+            w.enter(p.from, p.to, p.bytes)
+        }
+    }
+    true
+}
+
+priv fn World.enter(mut w: World, from: std.sys.SocketAddr, to: std.sys.SocketAddr, bytes: std.bytes.Bytes) {
+    if to == home() { w.host.receive(from, bytes, w.now, 0) }
+    for s in mut w.sams { if s.home == to { s.guest.receive(from, bytes, w.now) } }
+}
+
+priv fn World.run(mut w: World, ms: u64) {
+    let until = w.now + ms * reach.MS
+    while w.step(until) {}
+}
+
+priv fn World.stage(w: World, i: u64) -> together.Stage { w.sams[i].follower.guest.stage(w.now) }
+
+/// The owner's click for these mods.
+priv fn World.publish(mut w: World, move mods: Vec<together.Mod>) -> bool fails { together.Refused } {
+    let p = w.owner.host.pack.next(OWNERS, "Alex's pack", "26.4.1", move mods)? ?? return false
+    let c = change_to(w.owner.host.pack, p)
+    w.owner.host.publish(p, c)
+}
+
+/// Sam's click, and all that their launcher does after it until the game runs or waits for the world.
+priv fn World.press(mut w: World, i: u64) -> bool {
+    let c = w.sams[i].follower.change() ?? return false
+    if !w.sams[i].follower.guest.press(c, w.now) { return false }
+    if w.stage(i) is .Get { w.sams[i].follower.guest.ready(c.hash, w.now) }
+    if w.stage(i) is .Join { w.sams[i].follower.guest.joined() }
+    true
+}
+
+/// Whether the owner knows them to have the pack as it is now.
+priv fn World.is_ready(w: World, i: u64) -> bool {
+    let who = std.crypto.x25519_public(w.sams[i].key)
+    w.owner.friends.any({ f => f.line.friend.who == who && f.line.is_ready(w.owner.host) })
+}
+
+test "a friend who joins is offered the pack, by either way, and the owner sees when they have it" {
+    for hidden in [false, true] {
+        let w = world(1, true)?
+        let i = w.join("Sam", hidden)?
+        assert w.stage(i) is .Meeting
+        w.run(1_000)
+        assert w.stage(i) is .Offer && !w.is_ready(i)
+        w.run(20_000)
+        // Nothing happens without the click, however long it takes.
+        assert w.stage(i) is .Offer && w.press(i) && w.stage(i) is .Play
+        w.run(1_000)
+        assert w.is_ready(i) && w.owner.friends[0].line.friend.name == "Sam"
+        assert hidden == (w.direct == 0) && w.host.node.peers[0].is_direct() == !hidden
+    }
+}
+
+test "a new revision as large as they get reaches everyone in the middle of the game" {
+    let w = world(2, true)?
+    let (a, b) = (w.join("Sam", false)?, w.join("Kim", true)?)
+    w.run(1_000)
+    assert w.press(a) && w.press(b)
+    w.run(1_000)
+    assert w.publish(full("0000"))? && w.owner.host.pack.signed.len() > together.PACK_MAX - 2 * together.TEXT
+    w.run(2_000)
+    for i in 0..2 { assert w.stage(i) is .Offer && !w.is_ready(i) }
+    // Six more while nobody hears anything are more than a stream takes, and are one change in the end.
+    w.dead = true
+    for k in 0..6 {
+        assert w.publish(full("000${k + 1}"))?
+        w.run(100)
+    }
+    w.dead = false
+    w.owner.host.turn(.Open)
+    w.run(3_000)
+    assert w.press(a) && w.stage(a) is .Play
+    w.run(500)
+    assert w.is_ready(a) && !w.is_ready(b) && w.stage(b) is .Offer
+}
+
+test "a friend whose connection breaks comes back to the pack as it is then, and is one friend" {
+    let w = world(3, true)?
+    let i = w.join("Sam", true)?
+    w.run(1_000)
+    assert w.sams[i].follower.guest.suggest("minimap", "") && w.press(i)
+    w.run(1_000)
+    assert w.owner.host.suggestions.len() == 1
+    w.dead = true
+    assert w.publish(mods(4))?
+    w.run(31_000)
+    // They know nothing of it, and wait for the world.
+    assert w.sams[i].guest.node.over is .Some(_) && !w.sams[i].follower.is_linked() && w.stage(i) is .Wait
+    w.dead = false
+    w.again(i)?
+    w.run(2_000)
+    assert w.sams[i].follower.is_linked() && w.stage(i) is .Offer && w.owner.friends.len() == 1
+    let c = w.sams[i].follower.change() ?? fail together.Refused {}
+    assert c.added == ["mod-3"] && w.press(i) && w.stage(i) is .Wait
+    // Their program ends and starts again before the owner noticed.
+    w.again(i)?
+    w.owner.host.turn(.Open)
+    w.run(2_000)
+    assert w.stage(i) is .Join && w.owner.friends.len() == 1 && w.is_ready(i)
+    assert w.owner.host.suggestions.len() == 1 && w.owner.host.suggestions[0].by.len() == 1 && w.sams[i].follower.guest.wishes.len() == 1
+}
+
+test "a friend who talks nonsense loses the talk and nothing else, and so does a host" {
+    let w = world(4, true)?
+    let (eve, kim) = (w.join("Eve", false)?, w.join("Kim", false)?)
+    w.run(1_000)
+    // A stream of the game's, and one for something nobody knows.
+    let game = w.sams[eve].guest.node.peers[0].session.open(false) ?? 99u16
+    let _ = w.sams[eve].guest.node.peers[0].session.write(game, [1u8, 42u8])
+    let odd = w.sams[eve].guest.node.peers[0].session.open(false) ?? 99u16
+    let _ = w.sams[eve].guest.node.peers[0].session.write(odd, [77u8, 42u8])
+    let _ = w.sams[eve].guest.node.peers[0].say([4u8, 1u8, 0u8, 0u8, 0u8, 0u8])
+    w.run(1_000)
+    assert w.owner.friends.len() == 1 && w.host.node.peers.len() == 2 && w.games == [game]
+    assert !w.sams[eve].follower.is_linked() && w.sams[eve].guest.node.over is .None && !w.sams[eve].guest.node.peers[0].open_talk()
+    assert w.sams[eve].guest.node.peers[0].session.flow(odd) is .Gone && w.sams[eve].guest.node.peers[0].session.flow(game) is .More
+    assert w.publish(mods(4))?
+    w.run(1_000)
+    // The others go on as before, and Eve hears of no more packs until she comes back.
+    let seen = [f.seen.revision for s in w.sams if s.follower.guest.follow is .Some(f)]
+    assert seen == [1, 2] && w.stage(kim) is .Offer
+    w.again(eve)?
+    w.run(1_000)
+    assert w.owner.friends.len() == 2 && w.sams[eve].follower.is_linked()
+    // The host says something that is no pack of theirs.
+    let other = together.Pack.new([8; 32], [9; 16], "Not Alex's", "26.4.1", mods(1))?
+    w.owner.host = together.Host { pack: other }
+    w.run(1_000)
+    for s in w.sams {
+        assert !s.follower.is_linked() && s.guest.node.over is .None && !s.guest.node.peers[0].talks()
+        let .Some(f) = s.follower.guest.follow else { fail together.Refused {} }
+        assert f.seen.name == "Alex's pack"
+    }
+}
+
+test "one friend who comes back ten times has no more suggestions than one who stays" {
+    let w = world(5, true)?
+    let (eve, kim) = (w.join("Eve", true)?, w.join("Kim", true)?)
+    w.run(1_000)
+    for n in 0..10 {
+        w.sams[eve].follower = Follower.new(together.Guest.new("Eve $n", .None))
+        for k in 0..together.ASKS { assert w.sams[eve].follower.guest.suggest("mod-${n * 10 + k + 100}", "") }
+        w.again(eve)?
+        w.run(1_000)
+        assert w.sams[eve].follower.is_linked()
+    }
+    assert w.owner.host.suggestions.len() == together.ASKS
+    assert w.sams[kim].follower.guest.suggest("minimap", "")
+    w.run(1_000)
+    assert w.owner.host.suggestions.len() == together.ASKS + 1
+}
+
+test "a host without a pack is played with as before, and is not asked again and again" {
+    let w = world(6, false)?
+    let i = w.join("Sam", false)?
+    w.run(3_000)
+    assert w.stage(i) is .Meeting && !w.sams[i].follower.is_linked() && w.owner.friends.is_empty()
+    assert w.host.node.peers.len() == 1 && w.sams[i].guest.node.over is .None
+    let game = w.sams[i].guest.node.peers[0].session.open(false) ?? 99u16
+    let _ = w.sams[i].guest.node.peers[0].session.write(game, [1u8, 42u8])
+    let streams: Vec<u16> = []
+    w.run(3_000)
+    w.sams[i].guest.node.peers[0].session.open_streams(mut streams)
+    assert w.games == [game] && streams == [game]
+}
+
+test "on a bad road, with people who come and go, everyone ends at the owner's pack" (seed: u64) {
+    let w = world(seed, true)?
+    for i in 0..3 { let _ = w.join("Friend $i", w.rng.below(2) == 0)? }
+    w.loss = 50
+    w.jitter = 20_000_000
+    for _ in 0..25 {
+        match w.rng.below(5) {
+            0 => { let n = w.rng.below(9); let _ = w.publish(mods(n))? }
+            1 => w.owner.host.turn(.Open)
+            2 => w.again(w.rng.below(3))?
+            3 => { let _ = w.press(w.rng.below(3)) }
+            _ => { let i = w.rng.below(3); let _ = w.sams[i].follower.guest.suggest("wish-${w.rng.below(20)}", "") }
+        }
+        w.run(w.rng.below(2_000))
+        assert w.owner.friends.len() <= 3 && w.owner.host.suggestions.len() <= 3 * together.ASKS
+    }
+    w.owner.host.turn(.Open)
+    for i in 0..3 { w.again(i)? }
+    w.run(9_000)
+    for i in 0..3 { assert w.press(i) }
+    w.run(3_000)
+    for i in 0..3 { assert w.stage(i) is .Play && w.is_ready(i) }
+    assert w.owner.friends.len() == 3
+}
+test "what is shown says the stage, the button and the line, and that nothing was installed" {
+    let w = world(7, true)?
+    let i = w.join("Sam", false)?
+    assert w.sams[i].follower.words(w.now).contains("shares no pack")
+    w.run(1_000)
+    let offer = w.sams[i].follower.words(w.now)
+    for part in ["\"Alex's pack\", revision 1, for Minecraft 26.4.1", "Stage:  Offer\n", "Button: Join: adds mod-0 and 2 more\n", "Line:   adds mod-0, mod-1 and mod-2\n", "Nobody has asked the registry"] { assert offer.contains(part) }
+    let c = w.sams[i].follower.change() ?? fail together.Refused {}
+    assert w.sams[i].follower.guest.press(c, w.now)
+    let after = w.sams[i].follower.words(w.now)
+    assert after.contains("a launcher fetches 3 mods") && after.contains("nothing on your computer has changed")
+    // A new revision takes the yes back, and is offered.
+    assert w.publish(mods(4))?
+    w.run(1_000)
+    assert w.sams[i].follower.words(w.now).contains("revision 2") && w.stage(i) is .Offer
+    w.sams[i].guest.node.peers[0].end_talk()
+    w.run(1_000)
+    assert w.sams[i].follower.words(w.now).contains("does not share")
+}

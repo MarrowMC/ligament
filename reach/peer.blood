@@ -59,14 +59,21 @@ pub struct Peer {
     dice: Dice
     /// New ways cost one each, or a friend could have us send to as many strangers as they name.
     tries: Bucket = Bucket { left: 16, at: 0 }
+    /// We are the guest and they are the host.
+    dialled: bool
     /// Something of theirs arrived, so they have the keys and the answer was not to a recording.
     pub arrived: bool
     born: u64
     heard: u64
     /// Since when the relay is the only way.
     lone: u64
-    /// The next stream of theirs that the tunnel has not looked at.
+    /// The next stream of theirs that was not met yet, and those that were but have not said what they
+    /// are for.
     fresh: u16 = 0
+    unsaid: Vec<u16> = []
+    /// The talk, and whether there ever was one.
+    talk: Option<u16> = .None
+    talked: bool = false
     /// The knock that began it and its answer, for when the answer is lost.
     knock: [u8; 16] = [0; 16]
     answer: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -77,7 +84,7 @@ fn Peer.new(who: [u8; 32], move name: str, move keys: wire.Keys, number: u32, th
     let p = Peer {
         who, name: move name, number, theirs, seal_key, open_key, dice: Dice.new(seed)
         session: wire.Session.new(move keys, theirs, dialled, now)
-        arrived: dialled, born: now, heard: now, lone: now
+        dialled, arrived: dialled, born: now, heard: now, lone: now
     }
     p.meet(way, now)
     move p

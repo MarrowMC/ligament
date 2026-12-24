@@ -7,7 +7,7 @@ const NOW: u64 = 1_000 * SECOND
 /// A friend and their launcher.
 priv struct Player {
     g: Guest
-    line: Line = Line.new()
+    line: Line
     mine: Mine = Mine {}
     /// What the game was last started with, and how often it was.
     game: Vec<Mod> = []
@@ -20,10 +20,11 @@ priv struct Player {
     yes: Vec<Pack> = []
 }
 
+/// Another name is another key here, unless a test says otherwise.
 priv fn player(name: str) -> Player {
     let g = Guest.new(name, .None)
     g.meet()
-    Player { g: move g }
+    Player { g: move g, line: Line.new(std.hash.blake3(std.bytes.of_str(name))) }
 }
 
 /// Carries everything there is to say both ways, in pieces of up to `most` bytes.
@@ -50,7 +51,7 @@ priv fn talk(mut h: Host, mut p: Player, mut rng: std.rand.Rng, most: u64, now: 
 
 priv fn cut(mut p: Player, now: u64) {
     p.g.lost(now)
-    p.line = Line.new()
+    p.line = Line.new(p.line.friend.who)
 }
 
 priv fn offered(p: Player) -> Option<Change> {
@@ -120,7 +121,7 @@ test "a friend meets the owner, clicks once and is in the world" {
     assert p.g.stage(NOW) is .Meeting
     h.turn(.Open)
     assert talk(mut h, mut p, mut rng, 1, NOW)
-    assert p.g.stage(NOW) is .Offer && p.line.name == "Sam" && !p.line.is_ready(h)
+    assert p.g.stage(NOW) is .Offer && p.line.friend.name == "Sam" && !p.line.is_ready(h)
     work(mut p, NOW)
     // Nothing is fetched or started before the click.
     assert p.starts == 0 && p.g.stage(NOW) is .Offer
@@ -361,7 +362,7 @@ test "suggestions of several friends are one, and are answered once" {
     assert kim.g.suggest("ugly", "") && kim.g.suggest("mekanism", "") && !kim.g.suggest("no/id", "")
     assert talk(mut h, mut sam, mut rng, 9, NOW) && talk(mut h, mut kim, mut rng, 9, NOW)
     // The pack has Mekanism, so nobody has to be asked.
-    assert h.suggestions.len() == 2 && h.suggestions[0].by == ["Sam", "Kim"] && h.suggestions[0].version == "1.0.0"
+    assert h.suggestions.len() == 2 && [f.name.clone() for f in h.suggestions[0].by] == ["Sam", "Kim"] && h.suggestions[0].version == "1.0.0"
     assert h.pack.mods.len() == 3
     h.take("minimap")
     h.refuse("ugly")
@@ -392,7 +393,7 @@ test "the owner's list is bounded, and a friend waits for no more than a few ans
     }
     assert h.suggestions.len() == WISHES
     // One who does not keep to it is broken.
-    let l = Line.new()
+    let l = Line.new(key_of(9u8))
     let out = std.bytes.Bytes.new()
     let liar = player("Eve")
     let _ = liar.g.send(mut out)
@@ -400,22 +401,54 @@ test "the owner's list is bounded, and a friend waits for no more than a few ans
     assert !l.receive(mut h, out)
 }
 
+test "a friend who comes back again and again fills no more of the owner's list than one who stays" {
+    let (h, rng) = (host_of(3)?, std.rand.seeded(19))
+    for i in 0..20 {
+        // The same device under another name each time, whose program forgot what it suggested before.
+        let p = player("Friend $i")
+        p.line = Line.new(key_of(9u8))
+        for k in 0..ASKS { assert p.g.suggest("mod-${i * 10 + k}", "") }
+        assert talk(mut h, mut p, mut rng, 99, NOW)
+        // The ones there is no room for are not left without an answer.
+        assert i == 0 || p.g.wishes.all({ w => w.answer is .No })
+    }
+    assert h.suggestions.len() == ASKS && h.suggestions.all({ s => s.by.len() == 1 && s.by[0].name == "Friend 0" })
+    // Another friend who is called the same is somebody else, and one with a new name is still the same.
+    let (other, again) = (player("Friend 0"), player("Sam"))
+    again.line = Line.new(key_of(9u8))
+    assert other.g.suggest("mod-0", "") && other.g.suggest("mod-99", "") && again.g.suggest("mod-0", "")
+    assert talk(mut h, mut other, mut rng, 99, NOW) && talk(mut h, mut again, mut rng, 99, NOW)
+    assert h.suggestions.len() == ASKS + 1 && [f.name.clone() for f in h.suggestions[0].by] == ["Sam", "Friend 0"]
+    // An answer makes room again.
+    h.refuse("mod-1")
+    assert again.g.suggest("mod-50", "") && talk(mut h, mut again, mut rng, 99, NOW) && h.suggestions.len() == ASKS + 1
+}
+
+test "a yes is not taken back because somebody asks for a newer version" {
+    let (h, sam, kim, rng) = (host_of(3)?, player("Sam"), player("Kim"), std.rand.seeded(20))
+    assert sam.g.suggest("minimap", "1.0.0") && talk(mut h, mut sam, mut rng, 9, NOW)
+    h.take("minimap")
+    assert talk(mut h, mut sam, mut rng, 9, NOW) && sam.g.wishes[0].answer is .Yes
+    assert kim.g.suggest("minimap", "2.0.0") && talk(mut h, mut kim, mut rng, 9, NOW) && talk(mut h, mut sam, mut rng, 9, NOW)
+    assert !h.suggestions[0].taken && sam.g.wishes[0].answer is .Yes
+}
+
 test "hello comes first and only once" {
     let h = host_of(1)?
     let out = std.bytes.Bytes.new()
     say(mut out, HAVE, key_of(1u8))
-    let early = Line.new()
+    let early = Line.new(key_of(9u8))
     assert !early.receive(mut h, out)
     let p = player("Sam")
     out.clear()
     let _ = p.g.send(mut out)
-    let l = Line.new()
+    let l = Line.new(key_of(9u8))
     assert !l.send(h, mut out) && l.receive(mut h, out) && !l.receive(mut h, out)
 }
 
 test "a length is not believed, and nothing is kept for one that is too large" {
     let h = host_of(1)?
-    let l = Line.new()
+    let l = Line.new(key_of(9u8))
     assert !l.receive(mut h, [HELLO, 255u8, 255u8, 255u8, 255u8])
     let g = Guest.new("Sam", .None)
     assert !g.receive([WORLD, 200u8, 0u8, 0u8, 0u8], NOW)

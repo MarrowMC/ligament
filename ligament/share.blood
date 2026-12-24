@@ -1,0 +1,96 @@
+/// The pack of `together`, said in the talk that `reach` carries beside the game. An `Owner` stands
+/// beside a `reach.Host` and a `Follower` beside a `reach.Guest`. Call `turn` after `pump` and before
+/// `say`, each time round the program's loop.
+///
+/// Nothing waits here: a message is only made when all of it fits into the stream, so whoever is slow
+/// to read hears of several changes as one. A talk that makes no sense is ended, and the game goes on.
+namespace ligament
+
+/// The talk with one friend, for as long as this session of theirs lasts.
+pub struct Sharing { peer: u32, pub line: together.Line }
+
+pub struct Owner {
+    pub host: together.Host
+    pub friends: Vec<Sharing> = []
+    piece: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn Owner.new(move host: together.Host) -> Owner { Owner { host: move host } }
+
+pub fn Owner.turn(mut o: Owner, mut n: reach.Node) {
+    o.friends.retain { f => n.peers.any({ p => p.number == f.peer && p.talks() }) }
+    for p in mut n.peers {
+        if !p.talks() { continue }
+        let i = o.friends.find_index({ f => f.peer == p.number }) ?? o.friends.len()
+        // They are whoever the handshake found them to be, whatever they say in here.
+        if i == o.friends.len() { o.friends.push(Sharing { peer: p.number, line: together.Line.new(p.who) }) }
+        o.piece.clear()
+        if !p.hear_talk(mut o.piece) || !o.friends[i].line.receive(mut o.host, o.piece) { p.end_talk() }
+    }
+    // Only now, for what one of them said may be news to another.
+    for p in mut n.peers {
+        let i = o.friends.find_index({ f => f.peer == p.number }) ?? continue
+        while p.talk_room() >= together.LONGEST {
+            o.piece.clear()
+            if !o.friends[i].line.send(o.host, mut o.piece) { break }
+            let _ = p.say(o.piece)
+        }
+    }
+}
+
+pub struct Follower {
+    pub guest: together.Guest
+    /// Our number for the session whose talk this is.
+    with: Option<u32> = .None
+    piece: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn Follower.new(move guest: together.Guest) -> Follower { Follower { guest: move guest } }
+
+/// Whether the host shares a pack with us now, as far as we know.
+pub fn Follower.is_linked(f: Follower) -> bool { f.with is .Some(_) }
+
+/// After the way to the host was lost, call it with the node of the next try. The pack, the yes to it
+/// and what was suggested are kept.
+pub fn Follower.turn(mut f: Follower, mut n: reach.Node, now: u64) {
+    let there: Option<u32> = if n.peers.is_empty() { .None } else { .Some(n.peers[0].number) }
+    if f.with is .Some(_) && (f.with != there || !n.peers[0].talks()) { f.part(now) }
+    if there is .None { return }
+    if f.with is .None {
+        // A host that wants no talk, or ended it, is not asked again in this session.
+        if !n.peers[0].open_talk() { return }
+        f.guest.meet()
+        f.with = there
+    }
+    f.piece.clear()
+    if !n.peers[0].hear_talk(mut f.piece) || !f.guest.receive(f.piece, now) {
+        n.peers[0].end_talk()
+        return f.part(now)
+    }
+    while n.peers[0].talk_room() >= together.LONGEST {
+        f.piece.clear()
+        if !f.guest.send(mut f.piece) { return }
+        let _ = n.peers[0].say(f.piece)
+    }
+}
+
+/// The change that is offered now, for a program that knows nothing of the mods but what the host says.
+/// A launcher asks the registry instead and calls `Follow.change` with what it found.
+fn Follower.change(f: Follower) -> Option<together.Change> {
+    let .Some(it) = f.guest.follow else { return .None }
+    .Some(it.change(together.Mine {}, unchecked(it.seen)))
+}
+
+/// What an owner's own next pack changes, as far as can be known here.
+fn change_to(now: together.Pack, next: together.Pack) -> together.Change {
+    together.Follow { seen: next.clone(), have: .Some(now.clone()) }.change(together.Mine {}, unchecked(next))
+}
+
+/// Not facts at all, but the pack's own word for it: nobody was asked what these mods may do or how large
+/// they are.
+priv fn unchecked(p: together.Pack) -> Vec<together.Fact> { [together.Fact { mod: m.clone(), reaches_out: false, left: 0 } for m in p.mods] }
+
+priv fn Follower.part(mut f: Follower, now: u64) {
+    f.guest.lost(now)
+    f.with = .None
+}

@@ -355,3 +355,172 @@ test "a friend who is gone without a goodbye is missed, and one with a goodbye i
     let told = [why for e in w.host.node.events if e is .Gone { why, .. }]
     assert told == [.Left, .Silent]
 }
+
+/// A guest with a talk and one connection of the game's, which was used enough to know the road.
+priv fn World.busy(mut w: World, g: u64) -> Option<u16> {
+    let games: Vec<u16> = []
+    let id = w.guests[g].node.peers[0].session.open(false)?
+    let _ = w.guests[g].node.peers[0].session.write(id, [reach.GAME])
+    if !w.guests[g].node.peers[0].open_talk() { return .None }
+    w.run(200)
+    w.host.node.peers[0].sort(true, 0, mut games)
+    if games != [id] || !w.host.node.peers[0].talks() { return .None }
+    let some = std.bytes.Bytes.new()
+    some.resize(5_000, 1u8)
+    for _ in 0..5 {
+        let _ = w.host.node.peers[0].session.write(id, some)
+        w.run(100)
+        let _ = w.guests[g].node.peers[0].session.read(id, mut some, 5_000)
+        some.truncate(5_000)
+    }
+    .Some(id)
+}
+
+/// The host says `said` bytes in the talk and then has `size` for the game. Gives how long those took,
+/// once all of both has arrived.
+priv fn World.race(mut w: World, g: u64, id: u16, said: u64, size: u64) -> Option<u64> {
+    let bytes = std.bytes.Bytes.new()
+    bytes.resize(said, 7u8)
+    if w.host.node.peers[0].say(bytes) != said { return .None }
+    let _ = w.step(w.now)
+    bytes.clear()
+    for k in 0..size { bytes.push_byte(pattern(k)) }
+    if w.host.node.peers[0].session.write(id, bytes) != size { return .None }
+    let (from, took): (u64, u64) = (w.now, 0)
+    let (game, talk) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    while game.len() < size || talk.len() < said {
+        if w.now > from + 60 * reach.SECOND { return .None }
+        let _ = w.step(w.now + 50 * reach.MS)
+        let _ = w.guests[g].node.peers[0].session.read(id, mut game, size)
+        if game.len() == size && took == 0 { took = w.now - from }
+        let _ = w.guests[g].node.peers[0].hear_talk(mut talk)
+    }
+    if game.view_of() == bytes.view_of() { .Some(took) } else { .None }
+}
+
+/// The longest that one of the game's small messages takes, one every 5 ms, while `said` bytes of talk
+/// are on the way.
+priv fn World.worst(mut w: World, g: u64, id: u16, said: u64) -> Option<u64> {
+    let bytes = std.bytes.Bytes.new()
+    bytes.resize(said, 7u8)
+    if w.host.node.peers[0].say(bytes) != said { return .None }
+    let (game, talk) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let worst: u64 = 0
+    let n: u64 = 0
+    while n < 20 || talk.len() < said {
+        w.run(5)
+        if w.host.node.peers[0].session.write(id, [n.to_u8()]) != 1 { return .None }
+        let from = w.now
+        game.clear()
+        while game.is_empty() {
+            if w.now > from + reach.SECOND { return .None }
+            let _ = w.step(w.now + 50 * reach.MS)
+            let _ = w.guests[g].node.peers[0].session.read(id, mut game, 9)
+            let _ = w.guests[g].node.peers[0].hear_talk(mut talk)
+        }
+        worst = std.num.max(worst, w.now - from)
+        n += 1
+    }
+    .Some(worst)
+}
+
+/// The largest message that a program says in a talk today, a full pack.
+const LONGEST: u64 = 167_041
+
+test "the game does not wait for what is said in the talk" {
+    for hidden in [false, true] {
+        let took: Vec<u64> = []
+        let worst: Vec<u64> = []
+        let talks: [u64; 3] = [0, LONGEST, 3 * LONGEST]
+        for said in talks {
+            let w = world(14, .Port, Config { rate: 1_000_000_000 })
+            let i = w.host.invite(open_house())
+            let g = join(mut w, i, .Port, hidden)
+            w.run(3_000)
+            let id = w.busy(g) ?? 0u16
+            worst.push(w.worst(g, id, said) ?? 0)
+            // The road is known just as well each time.
+            let _ = w.race(g, id, 0, 500_000)
+            w.run(1_000)
+            took.push(w.race(g, id, said, 500_000) ?? 0)
+        }
+        // A packet of the talk that has just gone is all that a small message ever waits for.
+        assert worst[0] > 0 && worst[1] < worst[0] + 2 * reach.MS && worst[2] < worst[0] + 2 * reach.MS
+        // Nor does much of it, but for the few packets that were gone before it came.
+        assert took[0] > 0 && took[1] > 0 && took[2] > 0
+        assert took[1] < took[0] + 5 * reach.MS && took[2] < took[0] + 5 * reach.MS
+    }
+}
+/// Opens a stream that begins with these bytes.
+priv fn World.begin(mut w: World, g: u64, bytes: [u8]) -> u16 {
+    let id = w.guests[g].node.peers[0].session.open(false) ?? return 99u16
+    let _ = w.guests[g].node.peers[0].session.write(id, bytes)
+    id
+}
+
+test "a stream for something nobody knows is given up by itself, and so is a second talk" {
+    for wanted in [true, false] {
+        let w = world(15, .Port, Config {})
+        let i = w.host.invite(open_house())
+        let g = join(mut w, i, .Port, false)
+        w.run(2_000)
+        let odd = w.begin(g, [9u8, 1u8])
+        let empty = w.begin(g, [])
+        w.guests[g].node.peers[0].session.finish(empty)
+        assert w.guests[g].node.peers[0].open_talk() && !w.guests[g].node.peers[0].open_talk()
+        assert w.guests[g].node.peers[0].say(b"hi") == 2
+        let (second, game) = (w.begin(g, [reach.TALK]), w.begin(g, [reach.GAME, 5u8]))
+        w.run(100)
+        // One that a host opens is for nothing, whatever it says.
+        let theirs = w.host.node.peers[0].session.open(false) ?? 99u16
+        let _ = w.host.node.peers[0].session.write(theirs, [reach.TALK])
+        let games: Vec<u16> = []
+        w.host.node.peers[0].sort(wanted, 0, mut games)
+        assert games == [game] && w.host.node.peers[0].talks() == wanted
+        // They are met once.
+        w.host.node.peers[0].sort(wanted, 1, mut games)
+        assert games.is_empty()
+        w.run(100)
+        w.guests[g].node.peers[0].sort(true, 0, mut games)
+        w.run(100)
+        assert games.is_empty() && w.host.node.peers[0].session.flow(theirs) is .Gone
+        for id in [odd, second] { assert w.guests[g].node.peers[0].session.flow(id) is .Gone }
+        let (heard, said) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        assert w.guests[g].node.peers[0].hear_talk(mut said) == wanted && w.host.node.peers[0].hear_talk(mut heard) == wanted
+        assert heard.view_of() == if wanted { b"hi" } else { b"" }
+        // The game never noticed.
+        heard.clear()
+        assert w.host.node.peers[0].session.read(game, mut heard, 9) == 1 && heard.byte(0) == 5u8
+        assert w.talk(g, 60_000, 0, { mut _ => () })
+    }
+}
+
+test "a first byte that comes late is waited for, and nobody can have many wait" (seed: u64) {
+    let w = world(seed, .Port, Config {})
+    let i = w.host.invite(open_house())
+    let g = join(mut w, i, .Port, false)
+    w.run(3_000)
+    w.loss = 200
+    w.jitter = 30_000_000
+    // The talk comes first, and has its place even if all the others overtake it.
+    assert w.guests[g].node.peers[0].open_talk()
+    let mine: Vec<u16> = []
+    for k in 0..reach.PIPES { mine.push(w.begin(g, [reach.GAME, k.to_u8()])) }
+    let (all, games): (Vec<u16>, Vec<u16>) = ([], [])
+    for _ in 0..400 {
+        let _ = w.step(w.now + 10 * reach.MS)
+        w.host.node.peers[0].sort(true, all.len(), mut games)
+        for id in games { all.push(id) }
+    }
+    all.sort()
+    assert all == mine && w.host.node.peers[0].talks()
+    // Twenty more, of which only the last says anything. All before it are open with it, and too many.
+    for _ in 0..19 { let _ = w.begin(g, []) }
+    let _ = w.begin(g, [reach.GAME])
+    for _ in 0..400 {
+        let _ = w.step(w.now + 10 * reach.MS)
+        w.host.node.peers[0].sort(true, 0, mut games)
+        assert w.host.node.peers[0].unsaid.len() <= reach.PIPES
+    }
+    assert w.host.node.peers.len() == 1
+}
