@@ -1,0 +1,125 @@
+/// A game and its server on real sockets of this machine, with a host, a guest and a relay between them.
+namespace relay
+
+priv struct Table { relay: Relay, host: reach.Host, guest: reach.Guest, at_host: reach.Live, at_guest: reach.Live, a: std.bytes.Bytes, b: std.bytes.Bytes }
+
+/// One turn for each of the three.
+priv fn Table.turn(mut t: Table, fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let _ = t.relay.serve(fd, std.sys.Clock.now(), mut t.a, mut t.b)
+    host_turn(mut t.at_host, mut t.host)?
+    guest_turn(mut t.at_guest, mut t.guest)?
+}
+
+priv fn host_turn(mut l: reach.Live, mut h: reach.Host) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    l.hear { from, bytes, now => h.receive(from, bytes, now, 0) }
+    l.pump(mut h.node)
+    l.say { mut out, now => h.send(mut out, now) }
+    l.wait(0)?
+}
+
+priv fn guest_turn(mut l: reach.Live, mut g: reach.Guest) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    l.hear { from, bytes, now => g.receive(from, bytes, now) }
+    l.pump(mut g.node)
+    l.say { mut out, now => g.send(mut out, now) }
+    l.wait(0)?
+}
+/// Writes what the socket takes of a pattern, and checks what it has against another. False when it is over.
+priv fn chat(fd: std.os.Fd, mut put: u64, mut got: u64, size: u64, mut room: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    if put < size {
+        room.clear()
+        for k in 0..std.num.min(size - put, 9_000) { room.push_byte(pattern(put + k)) }
+        put += std.sys.Net.send_from(fd, room, 0) ?? 0
+        if put == size { std.sys.Net.shutdown_write(fd) ?? () }
+    }
+    room.clear()
+    let n = std.sys.Net.recv_upto(fd, mut room, 9_000) ?? return true
+    for k in 0..n { if room.byte(k) != pattern(got + k) { return false } }
+    got += n
+    n > 0
+}
+
+test "a game talks to a world behind a friend, both say all they have, and a break is passed on" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } { play()? }
+}
+
+priv fn play() needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, wire.Refused } {
+    let fd = std.sys.bind_udp(std.sys.SocketAddr.localhost(0u16))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let world = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move world)
+    let at = std.sys.SocketAddr.localhost(std.sys.Net.local_port(fd)?)
+    let host = reach.Host.new([1; 32], [2; 32], reach.Config { relay: at })
+    let link = host.invite(open_house())
+    let guest = reach.Guest.new([3; 32], [4; 32], link, "Ada", 1, reach.Config { relay: at })?
+    let t = Table {
+        relay: Relay.new(Config { rate: 1_000_000_000 }, [5; 32]), host: move host, guest: move guest
+        at_host: reach.Live.open(at, reach.Tunnel.to_game(std.sys.Net.local_port(world)?))?
+        at_guest: reach.Live.open(at, reach.Tunnel.for_game(0u16)?)?
+        a: std.bytes.Bytes.with_capacity(reach.LARGEST), b: std.bytes.Bytes.with_capacity(reach.LARGEST)
+    }
+    t.talk(fd, world)?
+    t.die(fd, world)?
+    t.until(fd, { t => t.at_host.tunnel.pipes.is_empty() })?
+    assert t.at_guest.tunnel.pipes.is_empty()
+    let Table { at_host, at_guest, .. } = move t
+    at_host.close()
+    at_guest.close()
+}
+
+priv fn Table.until(mut t: Table, fd: std.os.Fd, done: Table -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let from = std.sys.Clock.now()
+    while !done(t) {
+        t.turn(fd)?
+        assert std.sys.Clock.now() < from + 10 * reach.SECOND
+    }
+}
+
+/// A connection of the game's to the guest's port, and where it comes out at the world.
+priv fn Table.dial(mut t: Table, fd: std.os.Fd, game: std.os.Fd, world: std.os.Fd) -> std.os.Fd needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(game, true)?
+    // The other side hears of a stream with its first byte.
+    std.sys.Net.send(game, b"!")?
+    t.until(fd, { t => t.at_host.tunnel.pipes.len() == 1 && !t.at_host.tunnel.pipes[0].connecting })?
+    std.sys.Net.accept_nonblocking(world)?
+}
+
+priv fn Table.talk(mut t: Table, fd: std.os.Fd, world: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let game = std.sys.Net.connect(std.sys.SocketAddr.localhost(t.at_guest.tunnel.port), .None)?
+    defer std.sys.Net.close_quiet(move game)
+    let end = t.dial(fd, game, world)?
+    defer std.sys.Net.close_quiet(move end)
+    let room = std.bytes.Bytes.with_capacity(9_000)
+    while room.is_empty() { t.turn(fd)?; let _ = std.sys.Net.recv_upto(end, mut room, 1) ?? 0 }
+
+    let (size, from): (u64, u64) = (8_000_000, std.sys.Clock.now())
+    let (a, b, c, d): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    // The world does not read at first, and then the game cannot go on for ever.
+    let still: u64 = 0
+    while still < 3_000 {
+        let before = a
+        let _ = chat(game, mut a, mut b, size, mut room)
+        t.turn(fd)?
+        still = if a == before { still + 1 } else { 0 }
+    }
+    assert a < size
+    let (one, two) = (true, true)
+    while one || two {
+        one = one && chat(game, mut a, mut b, size, mut room)
+        two = two && chat(end, mut c, mut d, size, mut room)
+        t.turn(fd)?
+        assert std.sys.Clock.now() < from + 40 * reach.SECOND
+    }
+    assert a == size && b == size && c == size && d == size
+    t.until(fd, { t => t.at_host.tunnel.pipes.is_empty() && t.at_guest.tunnel.pipes.is_empty() })?
+}
+
+/// The game is killed with something unread in its socket.
+priv fn Table.die(mut t: Table, fd: std.os.Fd, world: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let game = std.sys.Net.connect(std.sys.SocketAddr.localhost(t.at_guest.tunnel.port), .None)?
+    defer std.sys.Net.close_quiet(move game)
+    let end = t.dial(fd, game, world)?
+    defer std.sys.Net.close_quiet(move end)
+    std.sys.Net.send(end, b"?")?
+    t.until(fd, { _ => (std.sys.Net.readable(game) ?? 1) > 0 })?
+}

@@ -57,6 +57,8 @@ pub struct Peer {
     /// The way in use.
     on: u64 = 0
     dice: Dice
+    /// New ways cost one each, or a friend could have us send to as many strangers as they name.
+    tries: Bucket = Bucket { left: 16, at: 0 }
     /// Something of theirs arrived, so they have the keys and the answer was not to a recording.
     pub arrived: bool
     born: u64
@@ -85,6 +87,7 @@ pub fn Peer.is_direct(p: Peer) -> bool { p.on > 0 }
 
 priv fn Peer.meet(mut p: Peer, way: Way, now: u64) {
     for q in p.paths { if q.way == way { return } }
+    if !p.tries.take(1, 2, 16, now) { return }
     let new = Path { way, mark: std.bytes.load_u64_le(p.dice.roll(), 0), born: now, next: now }
     if p.paths.len() < WAYS { return p.paths.push(move new) }
     let old: u64 = if p.on == 1 { 2 } else { 1 }
