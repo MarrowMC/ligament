@@ -269,3 +269,38 @@ test "a road that answers nothing is asked again and again until the session end
     }
     assert rounds >= 8 && rounds < 20
 }
+/// Every byte a session holds, itself included.
+priv fn weight(s: Session) -> u64 {
+    let span = std.mem.size_of<Span>()
+    let all = std.mem.size_of<Session>() + s.streams.cap() * std.mem.size_of<Stream>() + s.flight.cap() * std.mem.size_of<Sent>() + s.seen.spans.cap() * span + s.scratch.cap()
+    for t in s.streams { all += t.out.bytes.cap() + t.in_.bytes.cap() + (t.acked.spans.cap() + t.lost.spans.cap() + t.got.spans.cap()) * span }
+    all
+}
+
+test "a session is small, and small again once a busy stretch is over" {
+    let w = world(1, Weather { loss: 50, jitter: 9 * MS })
+    let fresh = weight(w.a)
+    let ids: Vec<u16> = []
+    for _ in 0..8 { ids.push(w.a.open(false) ?? 99u16) }
+    let much = Vec.filled(HELD, 1u8)
+    for id in ids { let _ = w.a.write(id, much) }
+    for _ in 0..400 { let _ = step(mut w, w.now + 100 * MS) }
+    let (busy, busy_there) = (weight(w.a), weight(w.b))
+    let sink = std.bytes.Bytes.new()
+    let until = w.now + 120_000 * MS
+    while step(mut w, until) {
+        for id in ids {
+            sink.clear()
+            let _ = w.b.read(id, mut sink, WINDOW)
+        }
+    }
+    // One stream stays, as the game's own does.
+    for i in 1..ids.len() { w.a.drop(ids[i]) }
+    until += 60_000 * MS
+    while step(mut w, until) { for i in 1..ids.len() { w.b.drop(ids[i]) } }
+    dbg((fresh, busy, busy_there))
+    dbg((weight(w.a), weight(w.b)))
+    dbg((std.mem.size_of<Session>(), std.mem.size_of<Stream>(), std.mem.size_of<Sent>()))
+    assert w.a.streams.len() == 1 && w.b.streams.len() == 1
+    assert weight(w.a) < 8_192 && weight(w.b) < 8_192
+}

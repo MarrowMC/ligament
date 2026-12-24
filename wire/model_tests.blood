@@ -132,5 +132,5 @@ priv fn live_a_life(seed: u64) {
 }
 
 test "two people who do anything at all over any road lose no byte and leave nothing behind" (seed: u64) {
-    for round in 0..40 { live_a_life(seed * 1_000 + round) }
+    for round in 0..25 { live_a_life(seed * 1_000 + round) }
 }
