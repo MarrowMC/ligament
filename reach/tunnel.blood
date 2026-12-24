@@ -7,6 +7,9 @@ namespace reach
 
 const LISTENER: u64 = 1
 const CHUNK: u64 = 16_384
+/// Connections of one friend at once. The game needs one, and one more for a moment to look at the list of
+/// worlds. A stream can make us hold 1.5 MiB, so seven friends who mean harm come to 42 MiB.
+const PIPES: u64 = 4
 /// Chunks for one connection before the next has its turn.
 const CHUNKS: u64 = 16
 
@@ -76,7 +79,7 @@ pub fn Live.pump(mut l: Live, mut n: Node) needs { std.sys.Net, std.sys.Poll } {
         let goes = if k is .Some(k) { l.tunnel.pipes[i].flow(mut n.peers[k].session, mut l.tunnel.piece, mut l.tunnel.more) } else { false }
         if goes && l.watch(i) { i += 1; continue }
         let p = l.tunnel.pipes.try_remove(i) ?? return
-        // Of a stream that ended both ways this drops nothing.
+        // One that ended both ways may still be on its way there.
         if k is .Some(k) && !(p.read_all && p.gave_all) { n.peers[k].session.drop(p.id) }
         std.sys.Poll.deregister(mut l.poll, p.fd) ?? ()
         close(p.fd)
@@ -87,16 +90,23 @@ pub fn Live.pump(mut l: Live, mut n: Node) needs { std.sys.Net, std.sys.Poll } {
 priv fn Live.greet(mut l: Live, mut p: Peer) needs { std.sys.Net } {
     if l.tunnel.listener is .Some(raw) {
         while l.accept(raw) is .Some(fd) {
-            if p.session.open(false) is .Some(id) { l.join(fd, p.number, id, false) } else { close(fd) }
+            let id: Option<u16> = if l.count(p.number) < PIPES { p.session.open(false) } else { .None }
+            if id is .Some(id) { l.join(fd, p.number, id, false) } else { close(fd) }
         }
     }
-    let game = l.tunnel.game ?? return
+    // A guest's streams are the even ones. A host opens none, so what comes from one is given up here.
+    let theirs = if l.tunnel.game is .Some(_) { 0u16 } else { 1u16 }
     p.session.open_streams(mut l.tunnel.ids)
     let next = p.fresh
     for id in l.tunnel.ids {
-        // Theirs are the even ones. Each is looked at once, however long it stays.
-        if id % 2 != 0 || id < p.fresh { continue }
+        // Each is looked at once, however long it stays.
+        if id % 2 != theirs || id < p.fresh { continue }
         next = std.num.max(next, id + 2)
+        if l.tunnel.game is .None || l.count(p.number) >= PIPES {
+            p.session.drop(id)
+            continue
+        }
+        let game = l.tunnel.game ?? break
         match try std.sys.Net.connect_start(game) {
             .Ok(.Connected { fd }) => l.join(std.os.into_raw(move fd), p.number, id, false)
             .Ok(.InProgress { fd }) => l.join(std.os.into_raw(move fd), p.number, id, true)
@@ -104,6 +114,12 @@ priv fn Live.greet(mut l: Live, mut p: Peer) needs { std.sys.Net } {
         }
     }
     p.fresh = next
+}
+
+priv fn Live.count(l: Live, peer: u32) -> u64 {
+    let n: u64 = 0
+    for p in l.tunnel.pipes { if p.peer == peer { n += 1 } }
+    n
 }
 
 priv fn Live.accept(l: Live, listener: i32) -> Option<i32> needs { std.sys.Net } {
@@ -164,8 +180,7 @@ priv fn Pipe.flow(mut p: Pipe, mut s: wire.Session, mut piece: std.bytes.Bytes, 
                 match s.flow(p.id) {
                     .More => break
                     .Ended => ()
-                    // Once both sides are finished the stream is gone too.
-                    .Gone => if !p.read_all { return false }
+                    .Gone => return false
                 }
                 p.gave_all = true
                 let f = std.os.from_raw(p.fd)

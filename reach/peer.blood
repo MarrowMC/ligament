@@ -183,20 +183,21 @@ priv fn Peer.probe(mut p: Peer, what: u8, mark: u64, mine: Vec<std.sys.SocketAdd
     p.count += 1
 }
 
-/// Takes in a packet of theirs. True if it was one, and then `out` may hold an answer for the same way.
-fn Peer.hear(mut p: Peer, way: Way, packet: [u8], mine: Vec<std.sys.SocketAddr>, near: bool, mut out: std.bytes.Bytes, now: u64) -> bool {
+/// Takes in a packet that says it is theirs. `out` then holds the answer for the same way, if there is one.
+fn Peer.hear(mut p: Peer, way: Way, packet: [u8], mine: Vec<std.sys.SocketAddr>, near: bool, mut out: std.bytes.Bytes, now: u64) {
     if packet[0] == wire.KIND {
-        if !p.session.receive(packet, now) { return false }
-        p.heard = now
-        p.arrived = true
-        return true
+        if p.session.receive(packet, now) {
+            p.heard = now
+            p.arrived = true
+        }
+        return
     }
-    if packet.len() != PROBE_LEN { return false }
+    if packet.len() != PROBE_LEN { return }
     let number = std.bytes.load_u64_le(packet, 8)
     let back = if number < p.newest { p.newest - 1 - number } else { 0 }
-    if number >> 62 != 0 || back > 63 || (number < p.newest && (p.seen >> back) & 1 == 1) { return false }
+    if number >> 62 != 0 || back > 63 || (number < p.newest && (p.seen >> back) & 1 == 1) { return }
     let body = std.bytes.Bytes.with_capacity(BODY)
-    std.crypto.chacha20_poly1305_open(p.open_key, nonce_of(number), packet[..PROBE_HEAD], packet[PROBE_HEAD..], mut body) ?? return false
+    std.crypto.chacha20_poly1305_open(p.open_key, nonce_of(number), packet[..PROBE_HEAD], packet[PROBE_HEAD..], mut body) ?? return
     p.heard = now
     p.arrived = true
     if number < p.newest { p.seen = p.seen | (1 << back) } else {
@@ -219,7 +220,6 @@ fn Peer.hear(mut p: Peer, way: Way, packet: [u8], mine: Vec<std.sys.SocketAddr>,
         way.open(mut out)
         p.probe(ECHOES, mark, mine, mut out)
     }
-    true
 }
 
 /// Whether a friend may have us send something there: not to this machine, and not to everyone. `near`

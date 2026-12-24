@@ -80,7 +80,7 @@ priv fn Node.receive(mut n: Node, from: std.sys.SocketAddr, datagram: [u8], now:
         if n.peers[i].number != number { continue }
         let (first, before) = (!n.peers[i].arrived, n.peers[i].on)
         let out = std.bytes.Bytes.new()
-        let _ = n.peers[i].hear(way, body, n.mine, near, mut out, now)
+        n.peers[i].hear(way, body, n.mine, near, mut out, now)
         if !out.is_empty() && n.letters.len() < LETTERS { n.letters.push(Letter { way, bytes: move out }) }
         n.moved(i, before)
         if first && n.peers[i].arrived { n.arrived(i) }

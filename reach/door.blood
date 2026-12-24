@@ -132,12 +132,12 @@ fn Door.hear(mut d: Door, way: Way, msg: [u8], now: u64, wall: u64, mut out: std
     let proof = hello.view_of()[8..24]
     let known = d.find(k.who)
     if known is .Some(i) {
-        if k.last <= d.devices[i].last { return .None }
-        d.devices[i].last = k.last
-        if d.devices[i].blocked {
-            say_no(.Refused, number, mut out)
+        if k.last <= d.devices[i].last {
+            k.knock.wipe()
             return .None
         }
+        d.devices[i].last = k.last
+        if d.devices[i].blocked { return k.turn_away(.Refused, mut out) }
         k.secret = d.devices[i].secret
         if proves(k.secret, hello, proof) { return .Some(move k) }
     }
@@ -148,7 +148,14 @@ fn Door.hear(mut d: Door, way: Way, msg: [u8], now: u64, wall: u64, mut out: std
         if known is .Some(_) || !v.terms.ask_first { return d.let_in(move k) }
         return d.wait(move k, mut out)
     }
-    say_no(.BadInvite, number, mut out)
+    k.turn_away(.BadInvite, mut out)
+}
+
+/// Says no, and forgets what the knock was read with.
+priv fn Knocker.turn_away(mut k: Knocker, why: Why, mut out: std.bytes.Bytes) -> Option<Knocker> {
+    say_no(why, k.number, mut out)
+    k.no = .Some(why)
+    k.knock.wipe()
     .None
 }
 
@@ -177,10 +184,9 @@ priv fn Door.wait(mut d: Door, move k: Knocker, mut out: std.bytes.Bytes) -> Opt
         if d.knocks[i].last < k.last { d.knocks[i] = move k }
         return .None
     }
-    if d.knocks.len() == KNOCKS { say_no(.Full, k.number, mut out) } else {
-        say(SAY_WAIT, k.number, [0; 16], mut out)
-        d.knocks.push(move k)
-    }
+    if d.knocks.len() == KNOCKS { return k.turn_away(.Full, mut out) }
+    say(SAY_WAIT, k.number, [0; 16], mut out)
+    d.knocks.push(move k)
     .None
 }
 
@@ -201,15 +207,10 @@ priv fn Door.let_in(mut d: Door, move k: Knocker) -> Option<Knocker> {
 /// The owner's answer to a knock. A no is said when they knock again, which they do until they hear it.
 fn Door.decide(mut d: Door, who: [u8; 32], yes: bool) -> Option<Knocker> {
     let i = d.knocks.find_index({ k => k.who == who && k.no is .None }) ?? return .None
-    if !yes {
-        d.knocks[i].no = .Some(.Refused)
-        return .None
-    }
-    if d.invites.find_index({ v => v.secret == d.knocks[i].invite }) is .None {
-        // Another device was quicker, or the invite was taken back.
-        d.knocks[i].no = .Some(.BadInvite)
-        return .None
-    }
+    let unsaid = std.bytes.Bytes.new()
+    if !yes { return d.knocks[i].turn_away(.Refused, mut unsaid) }
+    // Another device was quicker, or the invite was taken back.
+    if d.invites.find_index({ v => v.secret == d.knocks[i].invite }) is .None { return d.knocks[i].turn_away(.BadInvite, mut unsaid) }
     d.let_in(d.knocks.try_remove(i)?)
 }
 
@@ -230,7 +231,10 @@ fn Door.block(mut d: Door, who: [u8; 32]) {
     if d.find(who) is .Some(i) { d.devices[i].blocked = true }
 }
 
-fn Door.sweep(mut d: Door, now: u64) { d.knocks.retain { k => now < k.at + PATIENCE } }
+fn Door.sweep(mut d: Door, now: u64) {
+    for k in mut d.knocks { if now >= k.at + PATIENCE { k.knock.wipe() } }
+    d.knocks.retain { k => now < k.at + PATIENCE }
+}
 
 /// A guest's knock, and what it takes to hear the answer.
 struct Dialling {
