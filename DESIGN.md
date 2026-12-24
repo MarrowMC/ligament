@@ -19,8 +19,9 @@ The launcher (another repo) uses `reach` and `together`. Nothing here draws anyt
 
 - **Send a copy.** A pack link as it is today. The friend owns what they get, and later changes never touch it. It is the
   launcher's own code and not in this repo.
-- **Play together.** A live pack with one owner. Friends follow it, keep their own extras, may suggest mods, and can turn it
-  into a copy of their own at any time.
+- **Play together.** A live pack with one owner. Friends follow it, may suggest mods, and can turn it into a
+  copy of their own at any time. They keep their own client-only mods. Marrow turns away a player whose other mods differ
+  from the host's, so those are set aside while they follow the pack, by name, and come back when they stop.
 
 ## Rules that are settled
 
@@ -63,3 +64,7 @@ The handshake is `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s`: the invite names the h
 - Comments say why, in plain words, and only where the code cannot.
 - Small. When in doubt, leave it out and say so.
 - Blood's crypto has not been audited. That is said wherever it matters.
+- No names of AI models or tools anywhere: not in code, docs, commit messages or trailers.
+- No em dashes. No number that was not measured. No made-up picture of something that does not exist yet.
+- Dependencies have a permissive licence and a pinned version. Whoever clones this can build it from the README alone.
+- Nothing that could surprise a player is on until they turn it on or are told in plain words.
