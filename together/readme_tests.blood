@@ -1,0 +1,36 @@
+namespace together
+
+test "the example in the README works" {
+    let (key, id, now): ([u8; 32], [u8; 16], u64) = ([7; 32], [9; 16], 0)
+    // Alex has a world with JEI. The key is 32 random bytes that Alex keeps, the id is 16 more.
+    let jei = Mod.new("jei", "1.2.0", "client", [Layer { kind: "clot", blake3: "ab12", size: 9_000 }])
+    let h = Host { pack: Pack.new(key, id, "Alex's pack", "26.4.1", [jei.clone()])? }
+    let line = Line.new()
+    h.turn(.Open)
+
+    // Sam opens the invite. Bytes go both ways until nobody has any left.
+    let sam = Guest.new("Sam", .None)
+    let wire = std.bytes.Bytes.new()
+    sam.meet()
+    while sam.send(mut wire) {}
+    assert line.receive(mut h, wire)
+    wire.clear()
+    while line.send(h, mut wire) {}
+    assert sam.receive(wire, now) && sam.stage(now) is .Offer
+
+    // Sam's launcher looks the mods up itself and shows one button.
+    let mine = Mine {}
+    let facts: Vec<Fact> = [Fact { mod: jei.clone(), reaches_out: false, left: 9_000 }]
+    let .Some(f) = sam.follow else { fail Refused {} }
+    let c = f.change(mine, facts)
+    let hash = c.hash
+    assert sam.button(c, false, { id => id.clone() }) == .Some("Join: adds jei")
+    assert c.line({ id => id.clone() }) == "adds jei; downloads 1 MB"
+
+    // The click, the download, the game.
+    assert sam.press(c, now) && sam.stage(now) is .Get
+    sam.ready(hash, now)
+    assert sam.stage(now) is .Join
+    sam.joined()
+    assert sam.stage(now) is .Play
+}
