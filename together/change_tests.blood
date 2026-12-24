@@ -154,7 +154,8 @@ test "a change is live only if every mod of it is, and restarts when nobody know
     facts[2].reaches_out = true
     assert change(p, live, Mine { trusted: ["zoom-more"] }, facts).restarts
     // There is no game to swap anything into yet.
-    assert fresh(live, Mine {}, facts_of(live)).restarts
+    let first = pack_of([mod_of("zoom", "1")])?
+    assert fresh(first, Mine {}, facts_of(first)).restarts
 }
 
 test "versions are ordered as the registry's are" {

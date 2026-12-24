@@ -52,9 +52,7 @@ test "a side the registry does not say counts as both" {
 }
 
 test "a pack of a hundred mods is under 6 KB, and the largest there can be is still read" {
-    assert pack_of(many(10))?.signed.len() < 700
-    assert pack_of(many(100))?.signed.len() < 6_000
-    assert pack_of(many(1_000))?.signed.len() < 60_000
+    assert [pack_of(many(n))?.signed.len() for n in [10u64, 100, 1_000]] == [690, 5_617, 55_703]
     let long = "a23456789b123456789c123456789d123456789e123456789f123456789g"
     let p = Pack.new(key_of(7u8), [9; 16], "${long}abcd", "${long}abcd", [mod_of("${long}${1_000 + i}", "${long}${1_000 + i}") for i in 0..MODS])?
     assert Pack.read(p.signed)?.mods.len() == MODS && p.signed.len() == PACK_MAX

@@ -201,6 +201,18 @@ test "a live change the game does not take, or that comes too late for it, is a 
     assert p.g.stage(NOW) is .Play && p.starts == 3 && p.swaps == 0 && p.game == h.pack.mods
 }
 
+test "what is live for the owner restarts a friend whose own mod was newer" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(18))
+    p.mine.extras.push(client("zoom", "2"))
+    assert playing(mut h, mut p, mut rng, NOW) && put_in(mut h, mut p, mut rng, mod_of("zoom", "1"))? && h.world is .Open
+    let c = offered(p) ?? fail Refused {}
+    assert p.g.button(c, true, { id => id.clone() }) == .Some("Restart and join: takes zoom back a version") && press(mut p, NOW)
+    p.g.ready(h.pack.hash, NOW)
+    assert p.g.stage(NOW) is .Join
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Play && p.starts == 2 && p.swaps == 0 && p.game == h.pack.mods
+}
+
 test "the owner only starts again, and the friend is back without a click" {
     let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(3))
     assert playing(mut h, mut p, mut rng, NOW)
@@ -370,7 +382,7 @@ test "a mod that was taken and then left out is answered with a no" {
     assert p.g.suggest("minimap", "")
 }
 
-test "no friend can fill the owner's list or be asked to wait for more than a few" {
+test "the owner's list is bounded, and a friend waits for no more than a few answers" {
     let (h, rng) = (host_of(3)?, std.rand.seeded(12))
     for i in 0..20 {
         let p = player("Friend $i")
@@ -463,7 +475,7 @@ test "every friend ends at the owner's pack, with their own mods, and never by a
     let friends: Vec<Player> = []
     for i in 0..4 {
         let p = player("Friend $i")
-        for id in ["own-$i", "create", "ores"] { if rng.below(2) == 0 { p.mine.extras.push(Mod { side: SIDES[rng.below(3)], ..mod_of(id, "0.0.1") }) } }
+        for id in ["own-$i", "create", "ores", "wish-1"] { if rng.below(2) == 0 { p.mine.extras.push(Mod { side: SIDES[rng.below(3)], ..mod_of(id, ["0.0.1", "9.0.0"][rng.below(2)]) }) } }
         friends.push(move p)
     }
     let extras = [p.mine.extras.clone() for p in friends]
