@@ -49,6 +49,10 @@ pub struct Pace {
     /// When the last packet that wants an answer went.
     asked: u64 = 0
     tries: u64 = 0
+    // Cached pacing rate `(srtt * 4 << 16) / (cwnd * 5)` to avoid dividing on every sent packet.
+    rate_cwnd: u64 = 0
+    rate_srtt: u64 = 0
+    rate: u64 = 0
 }
 
 /// Whether one more packet fits the window.
@@ -69,11 +73,24 @@ fn Pace.took(mut p: Pace, s: Sent, held: u64, now: u64) {
     if p.cwnd < p.enough && p.srtt > p.best + std.num.max(p.best / 2, 10 * MS) { p.enough = p.cwnd }
 }
 
+@cold
+priv fn Pace.repace(mut p: Pace) {
+    p.rate_cwnd = p.cwnd
+    p.rate_srtt = p.srtt
+    p.rate = (p.srtt * 4 << 16) / (p.cwnd * 5)
+}
+
 fn Pace.went(mut p: Pace, size: u64, now: u64) {
     p.flying += size
     p.asked = now
     // A quarter faster than the window needs, so that pacing is never what holds it back.
-    p.next = std.num.max(p.next, now.saturating_sub(BURST)) + size * p.srtt * 4 / (p.cwnd * 5)
+    let gap = if p.srtt < (1u64 << 36) {
+        if p.cwnd != p.rate_cwnd || p.srtt != p.rate_srtt { p.repace() }
+        (size * p.rate) >> 16
+    } else {
+        size * p.srtt * 4 / (p.cwnd * 5)
+    }
+    p.next = std.num.max(p.next, now.saturating_sub(BURST)) + gap
 }
 
 fn Pace.arrived(mut p: Pace, s: Sent) {

@@ -21,7 +21,7 @@ pub fn Session.receive(mut s: Session, datagram: [u8], now: u64) -> bool {
     let top = s.seen.top()
     if number >= PLACE_MAX || number < s.floor || (number < top && s.seen.has(number)) { return false }
     let clear = std.mem.take(mut s.scratch)
-    if clear.len() < PLAIN_MAX { clear.resize(PLAIN_MAX, 0u8) }
+    if clear.len() < PLAIN_MAX { grow_scratch(mut clear) }
     let plain_len = len - HEAD - TAG
     let taken = {
         let buf = clear.slice_mut(0, plain_len)

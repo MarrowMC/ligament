@@ -3,6 +3,9 @@ namespace wire
 
 const PLAIN_MAX: u64 = DATAGRAM - HEAD - TAG
 
+@cold
+fn grow_scratch(mut b: std.bytes.Bytes) { b.resize(PLAIN_MAX, 0u8) }
+
 /// Adds the next datagram to `out`, or says there is none for now. Call it until there is none, after
 /// anything arrived or was written, and again at `due`.
 pub fn Session.send(mut s: Session, mut out: std.bytes.Bytes, now: u64) -> bool {
@@ -14,10 +17,16 @@ pub fn Session.send(mut s: Session, mut out: std.bytes.Bytes, now: u64) -> bool 
     let quiet = next is .None && word is .None
     let ping = quiet && (s.probes > 0 || now >= s.said_at + HEARTBEAT)
     if quiet && !ping && !s.leaving && s.owe_at > now { return false }
+    s.send_one(next, word, ping, mut out, now)
+    true
+}
+
+@inline(never)
+priv fn Session.send_one(mut s: Session, next: Option<u64>, word: Option<u64>, ping: bool, mut out: std.bytes.Bytes, now: u64) {
     if ping && s.first == s.count { s.rest() }
     let p = Sent { at: now, live: ping }
     let plain = std.mem.take(mut s.scratch)
-    if plain.len() < PLAIN_MAX { plain.resize(PLAIN_MAX, 0u8) }
+    if plain.len() < PLAIN_MAX { grow_scratch(mut plain) }
     {
         let buf = plain.slice_mut(0, PLAIN_MAX)
         let at: u64 = 0
@@ -32,7 +41,6 @@ pub fn Session.send(mut s: Session, mut out: std.bytes.Bytes, now: u64) -> bool 
     s.scratch = move plain
     if s.leaving { s.byes -= 1 }
     if s.byes == 0 { s.over() }
-    true
 }
 
 /// When `send` has something to do again if nothing arrives and nothing is written.
@@ -82,7 +90,8 @@ priv fn Session.pick_work(s: Session) -> (Option<u64>, Option<u64>) {
     (if first is .Some(_) { first } else { bulk }, word)
 }
 
-priv fn Session.put_ack(mut s: Session, mut out: [u8], mut at: u64, now: u64) {
+@overflow(wrap)
+priv fn Session.put_ack(mut s: Session, mut out: [u8], mut at: u64, now: u64) requires out.len == PLAIN_MAX {
     let len = s.seen.spans.len()
     let n = std.num.min(len, ACK_SPANS)
     let top = s.seen.top()
@@ -117,7 +126,8 @@ priv fn Session.put_word(mut s: Session, mut out: [u8], mut at: u64, i: u64, mut
     }
 }
 
-priv fn Session.put_data(mut s: Session, mut out: [u8], mut at: u64, i: u64, mut p: Sent) {
+@overflow(wrap)
+priv fn Session.put_data(mut s: Session, mut out: [u8], mut at: u64, i: u64, mut p: Sent) requires out.len == PLAIN_MAX {
     let span = s.streams[i].wants() ?? return
     let room = PLAIN_MAX - DATA_HEAD - at
     // The end is not a byte that is sent but a mark on the last one.

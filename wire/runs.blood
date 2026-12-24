@@ -24,13 +24,12 @@ fn Runs.top(r: Runs) -> u64 { if r.spans.is_empty() { 0 } else { r.spans[r.spans
 pub fn Runs.add(mut r: Runs, from: u64, to: u64) {
     if from >= to { return }
     let n = r.spans.len()
-    if n == 0 { r.spans.push(Span { from, to }); return }
-    let last = n - 1
-    if from >= r.spans[last].to {
-        if from == r.spans[last].to { r.spans[last].to = to } else { r.spans.push(Span { from, to }) }
-        return
+    if n > 0 {
+        let last = n - 1
+        if from == r.spans[last].to { r.spans[last].to = to; return }
+        if from < r.spans[last].to { return r.add_slow(from, to) }
     }
-    r.add_slow(from, to)
+    r.spans.push(Span { from, to })
 }
 
 @cold
