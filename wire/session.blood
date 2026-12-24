@@ -81,7 +81,11 @@ pub fn Session.new(move keys: Keys, theirs: u32, dialled: bool, now: u64) -> Ses
     Session { keys: move keys, theirs, mine, expected, newest_at: now, heard_at: now, said_at: now, scratch: std.bytes.Bytes.new() }
 }
 
-fn Session.find(s: Session, id: u16) -> Option<u64> { s.streams.find_index({ t => t.id == id }) }
+@inline
+fn Session.find(s: Session, id: u16) -> Option<u64> {
+    for i in 0..s.streams.len() { if s.streams[i].id == id { return .Some(i) } }
+    .None
+}
 
 /// Opens a stream, or nothing if too many are open. The other side hears of it with its first byte.
 pub fn Session.open(mut s: Session, bulk: bool) -> Option<u16> {
@@ -152,6 +156,7 @@ pub fn Session.delay(s: Session) -> u64 { s.pace.srtt }
 /// The way to the other side changed. Nothing is lost by it, but the pace is found again.
 pub fn Session.moved(mut s: Session, now: u64) { s.pace.forget(now) }
 
+@cold
 fn Session.remove(mut s: Session, i: u64) { let _ = s.streams.remove(i) ?? return }
 
 @cold

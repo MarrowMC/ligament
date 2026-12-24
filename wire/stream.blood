@@ -55,12 +55,19 @@ fn Stream.has_data(s: Stream) -> bool {
 
 fn Stream.heard(mut s: Stream, from: u64, to: u64) {
     if to <= s.out.base { return }
-    s.lost.cut(from, to)
-    s.acked.add(std.num.max(from, s.out.base), to)
-    if s.acked.spans[0].from == s.out.base {
-        s.out.base = s.acked.spans[0].to
-        s.acked.close_up(0, 1)
+    if !s.lost.spans.is_empty() { s.lost.cut(from, to) }
+    if from <= s.out.base {
+        s.out.base = to
+        if !s.acked.spans.is_empty() {
+            s.acked.cut(0, to)
+            if !s.acked.spans.is_empty() && s.acked.spans[0].from == s.out.base {
+                s.out.base = s.acked.spans[0].to
+                s.acked.close_up(0, 1)
+            }
+        }
+        return
     }
+    s.acked.add(from, to)
 }
 
 /// Goes again, but for what arrived in another packet.
