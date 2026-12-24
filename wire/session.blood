@@ -1,0 +1,176 @@
+/// A session between two people: streams both ways over datagrams that may be lost, doubled, late or
+/// forged. It owns no socket and no clock. Whoever does hands it what arrived and the time, and asks
+/// it what to send and when to come back.
+///
+/// A datagram is a head of 16 bytes, which the seal covers, and frames under it:
+///
+///     4, 0, 0, 0 | their number for this session, u32 | counter, u64 | sealed frames, tag
+///
+/// All numbers are small end first. The counter is the packet's number and the cipher's nonce, so no
+/// two packets of a key ever share one.
+namespace wire
+
+pub const HEAD: u64 = 16
+/// The largest datagram. IPv6 promises to carry 1,280 bytes in one piece, headers and all.
+pub const DATAGRAM: u64 = FULL
+pub const KIND: u8 = 4u8
+/// Open streams at once, from both sides together.
+pub const STREAMS: u64 = 32
+/// Without a packet from the other side for this long, they are gone.
+pub const SILENCE: u64 = 30_000 * MS
+/// Something is sent at least this often, or a home router forgets the way back.
+pub const HEARTBEAT: u64 = 15_000 * MS
+
+const PADDING: u8 = 0u8
+const ACK: u8 = 1u8
+const DATA: u8 = 2u8
+const DATA_END: u8 = 3u8
+const GRANT: u8 = 4u8
+const DROP: u8 = 5u8
+const PING: u8 = 6u8
+const BYE: u8 = 7u8
+
+const DATA_HEAD: u64 = 13
+const ACK_HEAD: u64 = 14
+const ACK_SPANS: u64 = 16
+/// Runs of arrived packets remembered. Anything older than the oldest is refused.
+const SEEN_MAX: u64 = 64
+/// No place in a stream reaches this, so adding a length to one cannot overflow.
+const PLACE_MAX: u64 = 4_611_686_018_427_387_904
+const FLIGHT_MIN: u64 = 64
+
+pub struct Session {
+    keys: Keys
+    /// Their number for this session.
+    theirs: u32
+    dialled: bool
+    streams: Vec<Stream> = []
+    /// The next stream we open, and the next we expect of them.
+    mine: u16
+    expected: u16
+    turn: u64 = 0
+
+    // Packets sent: `flight` is a ring by number over `first..count`.
+    count: u64 = 0
+    first: u64 = 0
+    flight: Vec<Sent> = []
+    /// The latest they have, plus one.
+    known: u64 = 0
+    pace: Pace = Pace {}
+    lost_at: u64 = std.u64.MAX
+    probes: u64 = 0
+    ping: bool = false
+
+    // Packets that arrived.
+    seen: Runs = Runs {}
+    floor: u64 = 0
+    newest_at: u64
+    owed: u64 = 0
+    owe_at: u64 = std.u64.MAX
+
+    heard_at: u64
+    said_at: u64
+    leaving: bool = false
+    left: bool = false
+    /// Frames before they are sealed, and after they are opened.
+    plain: std.bytes.Bytes
+    clear: std.bytes.Bytes
+}
+
+/// `theirs` is the number the other side gave this session in the handshake.
+pub fn Session.new(move keys: Keys, theirs: u32, dialled: bool, now: u64) -> Session {
+    Session {
+        keys: move keys, theirs, dialled
+        mine: if dialled { 0u16 } else { 1u16 }
+        expected: if dialled { 1u16 } else { 0u16 }
+        newest_at: now, heard_at: now, said_at: now
+        plain: std.bytes.Bytes.with_capacity(DATAGRAM)
+        clear: std.bytes.Bytes.with_capacity(DATAGRAM)
+    }
+}
+
+// What the owner does with it.
+
+fn Session.find(s: Session, id: u16) -> Option<u64> {
+    for i in 0..s.streams.len() { if s.streams[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Opens a stream, or nothing if too many are open. The other side hears of it with its first byte.
+pub fn Session.open(mut s: Session, bulk: bool) -> Option<u16> {
+    if s.streams.len() >= STREAMS || s.mine >= 65_534u16 || s.leaving || s.left { return .None }
+    let id = s.mine
+    s.mine += 2u16
+    s.streams.push(Stream { id, bulk })
+    .Some(id)
+}
+
+/// Gives as much of `data` as there is room for and says how much that was.
+pub fn Session.write(mut s: Session, id: u16, data: [u8]) -> u64 {
+    let i = s.find(id) ?? return 0
+    s.streams[i].give(data)
+}
+
+/// Nothing more will be written. What was is still sent.
+pub fn Session.finish(mut s: Session, id: u16) { if s.find(id) is .Some(i) { s.streams[i].finished = true } }
+
+/// Adds up to `max` bytes that arrived to `out` and says how many.
+pub fn Session.read(mut s: Session, id: u16, mut out: std.bytes.Bytes, max: u64) -> u64 {
+    let i = s.find(id) ?? return 0
+    let n = s.streams[i].read(mut out, max)
+    if s.streams[i].over() { s.remove(i) }
+    n
+}
+
+/// Gives a stream up, both ways, whatever is still under way.
+pub fn Session.drop(mut s: Session, id: u16) {
+    let i = s.find(id) ?? return
+    if s.streams[i].gone { return s.remove(i) }
+    s.streams[i].dropped = true
+    s.streams[i].say = true
+}
+
+@derive(Copy, Eq, Show) pub enum Flow {
+    /// It may bring more.
+    More
+    /// They finished it and all of it was read.
+    Ended
+    /// They gave it up, or it is not open.
+    Gone
+}
+
+pub fn Session.flow(s: Session, id: u16) -> Flow {
+    let i = s.find(id) ?? return .Gone
+    if s.streams[i].gone || s.streams[i].dropped { .Gone } else if s.streams[i].ended() { .Ended } else { .More }
+}
+
+/// Bytes that `write` would take now, and that `read` would give.
+pub fn Session.room(s: Session, id: u16) -> u64 {
+    let i = s.find(id) ?? return 0
+    if s.streams[i].finished { 0 } else { HELD - (s.streams[i].end - s.streams[i].out.base) }
+}
+
+pub fn Session.ready(s: Session, id: u16) -> u64 {
+    let i = s.find(id) ?? return 0
+    s.streams[i].whole() - s.streams[i].in_.base
+}
+
+/// The streams open now. Those the other side opened have the other side's parity.
+pub fn Session.open_streams(s: Session, mut out: Vec<u16>) {
+    out.clear()
+    for t in s.streams { if !t.dropped { out.push(t.id) } }
+}
+
+/// Says goodbye with the next packet, and takes nothing more.
+pub fn Session.leave(mut s: Session) { s.leaving = true }
+
+/// Whether it still stands. Once it does not, it never will again.
+pub fn Session.stands(s: Session, now: u64) -> bool { !s.left && now < s.heard_at + SILENCE }
+
+/// How long an answer takes, as far as is known, in nanoseconds.
+pub fn Session.delay(s: Session) -> u64 { s.pace.srtt }
+
+/// The way to the other side changed. Nothing is lost by it, but the pace is found again.
+pub fn Session.moved(mut s: Session, now: u64) { s.pace.forget(now) }
+
+fn Session.remove(mut s: Session, i: u64) { let _ = s.streams.remove(i) ?? return }

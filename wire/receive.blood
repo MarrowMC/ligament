@@ -1,0 +1,186 @@
+/// What arrives.
+namespace wire
+
+/// Reads numbers off the front of a packet. Past the end it gives zeros and says so in `bad`, which
+/// is looked at once per frame.
+@derive(Copy) priv struct Reader { at: u64 = 0, bad: bool = false }
+
+priv fn take(mut r: Reader, from: [u8], n: u64) -> u64 {
+    if r.bad || from.len() - r.at < n {
+        r.bad = true
+        return 0
+    }
+    let v: u64 = 0
+    for i in 0..n { v = v | (from[r.at + i].to_u64() << (i * 8)) }
+    r.at += n
+    v
+}
+
+/// Takes in one datagram, head and all. False if it is not theirs, was seen before or was changed,
+/// and then nothing happened. True means whoever sent it holds the key.
+pub fn Session.receive(mut s: Session, datagram: [u8], now: u64) -> bool {
+    let len = datagram.len()
+    if s.left || len < HEAD + TAG || len > DATAGRAM || datagram[0] != KIND { return false }
+    let number = std.bytes.load_u64_le(datagram, 8)
+    if number >= PLACE_MAX || number < s.floor || s.seen.has(number) { return false }
+    let clear = std.mem.take(mut s.clear)
+    clear.clear()
+    let real = (try std.crypto.chacha20_poly1305_open(s.keys.recv, nonce_of(number), datagram[0..HEAD], datagram[HEAD..], mut clear)).is_ok()
+    if real { s.accept(number, clear, now) }
+    s.clear = move clear
+    real
+}
+
+priv fn Session.accept(mut s: Session, number: u64, frames: [u8], now: u64) {
+    s.heard_at = now
+    let newest = s.seen.spans.is_empty() || number >= s.seen.spans[s.seen.spans.len() - 1].to
+    let gap = newest && !s.seen.spans.is_empty() && number > s.seen.spans[s.seen.spans.len() - 1].to
+    s.seen.add(number, number + 1)
+    if s.seen.spans.len() > SEEN_MAX {
+        s.floor = s.seen.spans[0].to
+        s.seen.close_up(0, 1)
+    }
+    if newest { s.newest_at = now }
+
+    let asks = false
+    let r = Reader {}
+    while r.at < frames.len() {
+        let kind = frames[r.at]
+        r.at += 1
+        let fine = match kind {
+            PADDING => true
+            ACK => s.on_ack(mut r, frames, now)
+            DATA | DATA_END => { asks = true; s.on_data(mut r, frames, kind == DATA_END) }
+            GRANT => { asks = true; s.on_grant(mut r, frames) }
+            DROP => { asks = true; s.on_drop(mut r, frames) }
+            PING => { asks = true; true }
+            BYE => { s.left = true; true }
+            _ => false
+        }
+        // Only a friend's program can have sent this. It is broken, and guessing what it meant is worse.
+        if !fine || r.bad { s.leaving = true; return }
+        if s.left { return }
+    }
+    if !asks { return }
+    s.owed += 1
+    s.owe_at = if s.owed >= 2 || gap || !newest { now } else { std.num.min(s.owe_at, now + ACK_WAIT) }
+}
+
+/// The stream a frame is about. One they open opens all of theirs before it, so that packets which
+/// overtake each other cannot make one look closed.
+priv fn Session.about(mut s: Session, id: u16, mut fine: bool) -> Option<u64> {
+    let theirs = (id & 1u16 == 1u16) == s.dialled
+    if theirs {
+        while s.expected <= id {
+            if s.streams.len() >= STREAMS || id >= 65_534u16 { fine = false; return .None }
+            s.streams.push(Stream { id: s.expected })
+            s.expected += 2u16
+        }
+    } else if id >= s.mine {
+        fine = false
+    }
+    s.find(id)
+}
+
+priv fn Session.on_data(mut s: Session, mut r: Reader, frames: [u8], end: bool) -> bool {
+    let id = take(mut r, frames, 2).to_u16()
+    let at = take(mut r, frames, 8)
+    let len = take(mut r, frames, 2)
+    if r.bad || at >= PLACE_MAX || frames.len() - r.at < len { return false }
+    let from = r.at
+    r.at += len
+    let fine = true
+    if s.about(id, mut fine) is .Some(i) {
+        fine = s.streams[i].arrive(at, frames[from..from + len], end)
+        if s.streams[i].over() { s.remove(i) }
+    }
+    fine
+}
+
+priv fn Session.on_grant(mut s: Session, mut r: Reader, frames: [u8]) -> bool {
+    let id = take(mut r, frames, 2).to_u16()
+    let limit = take(mut r, frames, 8)
+    let fine = !r.bad && limit < PLACE_MAX
+    if fine && s.about(id, mut fine) is .Some(i) { s.streams[i].limit = std.num.max(s.streams[i].limit, limit) }
+    fine
+}
+
+priv fn Session.on_drop(mut s: Session, mut r: Reader, frames: [u8]) -> bool {
+    let id = take(mut r, frames, 2).to_u16()
+    let fine = !r.bad
+    if fine && s.about(id, mut fine) is .Some(i) {
+        if s.streams[i].dropped { s.remove(i) } else { s.streams[i].gone = true }
+    }
+    fine
+}
+
+priv fn Session.on_ack(mut s: Session, mut r: Reader, frames: [u8], now: u64) -> bool {
+    let newest = take(mut r, frames, 8)
+    let held = take(mut r, frames, 4) * 1_000
+    let n = take(mut r, frames, 1)
+    // Nobody can have a packet that was never sent.
+    if r.bad || newest >= s.count || n > ACK_SPANS { return false }
+    if newest >= s.first && s.flight[newest & (s.flight.len() - 1)].live {
+        let took = now - s.flight[newest & (s.flight.len() - 1)].at
+        s.pace.took(if took > held { took - held } else { took })
+    }
+    s.known = std.num.max(s.known, newest + 1)
+    let top = newest + 1
+    for i in 0..n {
+        let gap = take(mut r, frames, 4)
+        let run = take(mut r, frames, 4)
+        if r.bad || gap + run > top { return false }
+        top -= gap
+        let low = std.num.max(top - run, s.first)
+        for k in low..std.num.max(top, low) { s.arrived(k) }
+        top -= run
+    }
+    s.sweep(now)
+    true
+}
+
+priv fn Session.arrived(mut s: Session, number: u64) {
+    let i = number & (s.flight.len() - 1)
+    let p = s.flight[i]
+    if !p.live { return }
+    s.flight[i].live = false
+    s.pace.arrived(p)
+    s.pace.tries = 0
+    s.probes = 0
+    if p.to > p.from && s.find(p.stream) is .Some(k) {
+        s.streams[k].heard(p.from, p.to)
+        if s.streams[k].over() { s.remove(k) }
+    }
+    if p.dropped && s.find(p.about) is .Some(k) {
+        s.streams[k].say = false
+        if s.streams[k].over() { s.remove(k) }
+    }
+}
+
+/// Finds what is lost, and lets go of what is settled.
+fn Session.sweep(mut s: Session, now: u64) {
+    s.lost_at = std.u64.MAX
+    let mask = s.flight.len() - 1
+    for k in s.first..s.known {
+        let p = s.flight[k & mask]
+        if !p.live { continue }
+        let until = p.at + s.pace.patience()
+        if s.known - k > LATER || until <= now {
+            s.flight[k & mask].live = false
+            s.pace.lost(p, now)
+            s.again(p)
+        } else {
+            s.lost_at = std.num.min(s.lost_at, until)
+        }
+    }
+    while s.first < s.count && !s.flight[s.first & mask].live { s.first += 1 }
+}
+
+/// Everything that was in a packet has to go again.
+fn Session.again(mut s: Session, p: Sent) {
+    if p.to > p.from && s.find(p.stream) is .Some(k) { s.streams[k].missed(p.from, p.to) }
+    if (p.granted || p.dropped) && s.find(p.about) is .Some(k) {
+        if p.granted { s.streams[k].tell = true }
+        if p.dropped { s.streams[k].say = true }
+    }
+}

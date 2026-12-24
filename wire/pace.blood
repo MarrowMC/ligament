@@ -1,0 +1,111 @@
+/// How much may be on its way at once, and when something on its way is lost: RFC 9002, with its
+/// NewReno. The game sends a few hundred KB a second, so nothing cleverer earns its place here.
+namespace wire
+
+const MS: u64 = 1_000_000
+const FULL: u64 = 1_200
+const CWND_MIN: u64 = 2 * FULL
+const CWND_START: u64 = 12_000
+const CWND_MAX: u64 = 4_194_304
+const RTT_START: u64 = 200 * MS
+const VAR_START: u64 = 100 * MS
+/// Later packets that must have arrived before an earlier one counts as lost.
+const LATER: u64 = 3
+/// How long an acknowledgement may wait for a packet to travel with.
+const ACK_WAIT: u64 = 5 * MS
+/// What a timer may be late by, here and there.
+const SLACK: u64 = 8 * MS
+/// Doublings of the wait for an answer, at most.
+const TRIES_MAX: u64 = 6
+/// A sender that was idle may catch up this much at once.
+const BURST: u64 = 2 * MS
+
+/// What was in a packet, for when it is known to have arrived or to be lost.
+@derive(Copy) pub struct Sent {
+    at: u64 = 0
+    size: u64 = 0
+    from: u64 = 0
+    to: u64 = 0
+    stream: u16 = 0
+    /// It counts, and its fate is not known yet.
+    live: bool = false
+    /// It granted room on, or gave up, `about`.
+    about: u16 = 0
+    granted: bool = false
+    dropped: bool = false
+}
+
+pub struct Pace {
+    cwnd: u64 = 12_000
+    enough: u64 = std.u64.MAX
+    flying: u64 = 0
+    srtt: u64 = 200_000_000
+    var: u64 = 100_000_000
+    best: u64 = std.u64.MAX
+    /// Losses of packets sent before this were already answered.
+    since: u64 = 0
+    /// When the next packet may go.
+    next: u64 = 0
+    /// When the last packet that wants an answer went.
+    asked: u64 = 0
+    tries: u64 = 0
+}
+
+fn Pace.took(mut p: Pace, took: u64) {
+    let rtt = std.num.max(took, 1)
+    if p.best == std.u64.MAX {
+        p.srtt = rtt
+        p.var = rtt / 2
+    } else {
+        let off = if rtt > p.srtt { rtt - p.srtt } else { p.srtt - rtt }
+        p.var = (p.var * 3 + off) / 4
+        p.srtt = (p.srtt * 7 + rtt) / 8
+    }
+    p.best = std.num.min(p.best, rtt)
+    // Answers taking half as long again means a queue is filling. Doubling on would only spill it.
+    if p.cwnd < p.enough && p.srtt > p.best + std.num.max(p.best / 2, 10 * MS) { p.enough = p.cwnd }
+}
+
+fn Pace.went(mut p: Pace, size: u64, now: u64) {
+    p.flying += size
+    p.asked = now
+    // A quarter faster than the window needs, so that pacing is never what holds it back.
+    let from = if now > BURST { std.num.max(p.next, now - BURST) } else { p.next }
+    p.next = from + size * p.srtt * 4 / (p.cwnd * 5)
+}
+
+fn Pace.arrived(mut p: Pace, s: Sent) {
+    let full = p.flying * 2 >= p.cwnd
+    p.flying -= s.size
+    if s.at < p.since || !full { return }
+    p.cwnd = std.num.min(CWND_MAX, p.cwnd + if p.cwnd < p.enough { s.size } else { std.num.max(FULL * s.size / p.cwnd, 1) })
+}
+
+fn Pace.lost(mut p: Pace, s: Sent, now: u64) {
+    p.flying -= s.size
+    if s.at < p.since { return }
+    p.since = now
+    p.cwnd = std.num.max(p.cwnd / 2, CWND_MIN)
+    p.enough = p.cwnd
+}
+
+/// Out for longer than this while later ones arrived is lost.
+fn Pace.patience(p: Pace) -> u64 { std.num.max(p.srtt * 9 / 8, SLACK) }
+
+/// When to ask again if nothing is heard, or never.
+fn Pace.ask_at(p: Pace) -> u64 {
+    if p.flying == 0 { return std.u64.MAX }
+    p.asked + ((p.srtt + std.num.max(p.var * 4, MS) + ACK_WAIT + SLACK) << p.tries)
+}
+
+/// The road changed, so all that was known of it is worthless.
+fn Pace.forget(mut p: Pace, now: u64) {
+    p.cwnd = std.num.min(p.cwnd, CWND_START)
+    p.enough = std.u64.MAX
+    p.srtt = RTT_START
+    p.var = VAR_START
+    p.best = std.u64.MAX
+    p.since = now
+    p.next = now
+    p.tries = 0
+}

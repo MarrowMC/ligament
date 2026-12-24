@@ -1,0 +1,277 @@
+/// Two sessions and the road between them. The road loses, delays, doubles and reorders, is as narrow
+/// as it is told to be, and does the same again for the same seed. Time is a number that is moved on.
+namespace wire
+
+priv struct Parcel { at: u64, bytes: std.bytes.Bytes }
+
+@derive(Copy) priv struct Weather {
+    /// Out of 1,000.
+    loss: u64 = 0
+    twice: u64 = 0
+    delay: u64 = 20_000_000
+    jitter: u64 = 0
+    /// Bytes a second, and how many wait before more are thrown away. 0 is as wide as can be.
+    width: u64 = 0
+    queue: u64 = 0
+}
+
+priv struct Way { parcels: Vec<Parcel> = [], free: u64 = 0, sent: u64 = 0, carried: u64 = 0 }
+
+priv struct World {
+    a: Session
+    b: Session
+    there: Way
+    back: Way
+    weather: Weather
+    rng: std.rand.Rng
+    now: u64
+}
+
+priv fn world(seed: u64, move weather: Weather) -> World {
+    let one: [u8; 32] = [1; 32]
+    let two: [u8; 32] = [2; 32]
+    let hash: [u8; 32] = [3; 32]
+    let now: u64 = 5_000_000_000
+    World {
+        a: Session.new(Keys { send: one, recv: two, hash }, 7u32, true, now)
+        b: Session.new(Keys { send: two, recv: one, hash }, 9u32, false, now)
+        there: Way {}, back: Way {}, weather: move weather, rng: std.rand.seeded(seed), now
+    }
+}
+
+priv fn carry(mut way: Way, weather: Weather, mut rng: std.rand.Rng, move bytes: std.bytes.Bytes, now: u64) {
+    way.sent += 1
+    way.carried += bytes.len()
+    if rng.below(1_000) < weather.loss { return }
+    let at = now
+    if weather.width > 0 {
+        let start = std.num.max(way.free, now)
+        if (start - now) * weather.width / 1_000_000_000 > weather.queue { return }
+        way.free = start + bytes.len() * 1_000_000_000 / weather.width
+        at = way.free
+    }
+    at += weather.delay + if weather.jitter > 0 { rng.below(weather.jitter) } else { 0 }
+    if rng.below(1_000) < weather.twice { way.parcels.push(Parcel { at: at + 3_000_000, bytes: bytes.clone() }) }
+    way.parcels.push(Parcel { at, bytes: move bytes })
+}
+
+priv fn deliver(mut way: Way, mut to: Session, now: u64) {
+    loop {
+        // The earliest that is due, and of two at once the one that was sent first.
+        let first: u64 = std.u64.MAX
+        let which: u64 = 0
+        for i in 0..way.parcels.len() { if way.parcels[i].at < first { first = way.parcels[i].at; which = i } }
+        if first > now { return }
+        let p = way.parcels.remove(which) ?? return
+        let _ = to.receive(p.bytes, now)
+    }
+}
+
+/// Moves everything on to the next moment at which something happens. False when nothing ever will.
+priv fn step(mut w: World, until: u64) -> bool {
+    while true {
+        let out = std.bytes.Bytes.with_capacity(DATAGRAM)
+        if !w.a.send(mut out, w.now) { break }
+        carry(mut w.there, w.weather, mut w.rng, move out, w.now)
+    }
+    while true {
+        let out = std.bytes.Bytes.with_capacity(DATAGRAM)
+        if !w.b.send(mut out, w.now) { break }
+        carry(mut w.back, w.weather, mut w.rng, move out, w.now)
+    }
+    let next = std.num.min(w.a.due(w.now), w.b.due(w.now))
+    for p in w.there.parcels { next = std.num.min(next, p.at) }
+    for p in w.back.parcels { next = std.num.min(next, p.at) }
+    if next > until { w.now = until; return false }
+    // A clock that stands still would hide a loop that never sleeps.
+    w.now = std.num.max(next, w.now + 1_000)
+    deliver(mut w.there, mut w.b, w.now)
+    deliver(mut w.back, mut w.a, w.now)
+    true
+}
+
+priv fn pattern(at: u64) -> u8 { ((at * 2_654_435_761) >> 13).to_u8() }
+
+/// Sends `size` bytes from a to b and as many the other way on the same stream, and checks each one.
+/// Returns the milliseconds it took, or 0 if it did not get there in two minutes.
+priv fn both_ways(mut w: World, size: u64, bulk: bool) -> u64 {
+    let from = w.now
+    let until = from + 120_000_000_000
+    let id = w.a.open(bulk) ?? return 0
+    let (put_a, put_b, got_a, got_b): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let piece = std.bytes.Bytes.with_capacity(8_192)
+    let good = true
+    loop {
+        if put_a < size {
+            piece.clear()
+            for k in 0..std.num.min(size - put_a, 5_000) { piece.push_byte(pattern(put_a + k)) }
+            put_a += w.a.write(id, piece)
+            if put_a == size { w.a.finish(id) }
+        }
+        if put_b < size && got_b > 0 {
+            piece.clear()
+            for k in 0..std.num.min(size - put_b, 3_000) { piece.push_byte(pattern(put_b + k + 77)) }
+            put_b += w.b.write(id, piece)
+            if put_b == size { w.b.finish(id) }
+        }
+        if !step(mut w, until) { return 0 }
+        piece.clear()
+        let n = w.b.read(id, mut piece, 8_192)
+        for k in 0..n { if piece.view_of()[k] != pattern(got_b + k) { good = false } }
+        got_b += n
+        piece.clear()
+        let n = w.a.read(id, mut piece, 8_192)
+        for k in 0..n { if piece.view_of()[k] != pattern(got_a + k + 77) { good = false } }
+        got_a += n
+        if !good || !w.a.stands(w.now) || !w.b.stands(w.now) { return 0 }
+        if got_a == size && got_b == size && w.a.streams.is_empty() && w.b.streams.is_empty() { break }
+    }
+    std.num.max((w.now - from) / 1_000_000, 1)
+}
+
+test "a clean road carries both ways and closes the stream on both sides" {
+    let w = world(1, Weather {})
+    let ms = both_ways(mut w, 200_000, false)
+    assert ms > 0
+    assert w.there.sent < 260
+}
+
+test "every byte arrives in order over a road that loses, doubles and reorders" (seed: u64) {
+    let w = world(seed, Weather { loss: 80, twice: 30, jitter: 30_000_000 })
+    assert both_ways(mut w, 120_000, false) > 0
+}
+
+test "a third of all packets lost is slow but not the end" (seed: u64) {
+    let w = world(seed, Weather { loss: 330, jitter: 5_000_000 })
+    assert both_ways(mut w, 12_000, false) > 0
+}
+
+test "one byte and nothing at all are streams too" {
+    let w = world(3, Weather {})
+    assert both_ways(mut w, 1, false) > 0
+    let id = w.a.open(false) ?? 99u16
+    w.a.finish(id)
+    for _ in 0..40 { let _ = step(mut w, w.now + 1_000_000_000) }
+    assert w.b.flow(id) is .Ended
+    w.b.finish(id)
+    for _ in 0..40 { let _ = step(mut w, w.now + 1_000_000_000) }
+    let none = std.bytes.Bytes.new()
+    let _ = w.b.read(id, mut none, 10)
+    let _ = w.a.read(id, mut none, 10)
+    assert w.a.streams.is_empty() && w.b.streams.is_empty()
+}
+
+test "a narrow road is used well and not flooded" {
+    // 10 Mbit/s each way, 40 ms there and back, with room for 100 ms of packets.
+    let w = world(5, Weather { width: 1_250_000, queue: 125_000 })
+    let ms = both_ways(mut w, 4_000_000, false)
+    // 3.2 s at best.
+    assert ms > 0 && ms < 4_500
+    assert w.there.carried < 4_600_000
+}
+
+/// The game's traffic, once everything has its size: a little each way, read at once.
+@budget(max_heap_allocs: 0)
+priv fn settled(mut a: Session, mut b: Session, id: u16, data: [u8], mut road: std.bytes.Bytes, mut sink: std.bytes.Bytes, from: u64, turns: u64) -> u64 {
+    let got: u64 = 0
+    let now = from
+    for _ in 0..turns {
+        now += 1_000_000
+        let _ = a.write(id, data)
+        loop {
+            road.clear()
+            if !a.send(mut road, now) { break }
+            let _ = b.receive(road, now)
+        }
+        sink.clear()
+        got += b.read(id, mut sink, 65_536)
+        loop {
+            road.clear()
+            if !b.send(mut road, now) { break }
+            let _ = a.receive(road, now)
+        }
+    }
+    got
+}
+
+test "a settled session allocates nothing" {
+    let w = world(1, Weather {})
+    let id = w.a.open(false) ?? 99u16
+    let data = [7u8 for _ in 0..3_000]
+    let road = std.bytes.Bytes.with_capacity(DATAGRAM)
+    let sink = std.bytes.Bytes.with_capacity(65_536)
+    // Rings and lists find their size here.
+    let warm = [0u8 for _ in 0..HELD]
+    let _ = w.a.write(id, warm)
+    for _ in 0..4_000 { if !step(mut w, w.now + 1_000_000_000) { break }; sink.clear(); let _ = w.b.read(id, mut sink, 65_536) }
+    assert settled(mut w.a, mut w.b, id, data, mut road, mut sink, w.now, 2_000) == 6_000_000
+}
+
+test "the game goes before a file" {
+    let w = world(2, Weather { width: 1_250_000, queue: 125_000 })
+    let file = w.a.open(true) ?? 99u16
+    let game = w.a.open(false) ?? 99u16
+    let much = [1u8 for _ in 0..HELD]
+    let _ = w.a.write(file, much)
+    for _ in 0..200 { let _ = step(mut w, w.now + 1_000_000_000) }
+    assert w.a.write(game, b"jump") == 4
+    let asked = w.now
+    let out = std.bytes.Bytes.new()
+    while w.b.read(game, mut out, 10) == 0 { let _ = step(mut w, w.now + 1_000_000_000) }
+    // 20 ms of road, and no more than the queue that was there already.
+    assert w.now - asked < 70_000_000
+}
+
+test "nothing forged, doubled or bent gets in" (seed: u64) {
+    let w = world(seed, Weather {})
+    let id = w.a.open(false) ?? 99u16
+    let _ = w.a.write(id, b"hello")
+    let real = std.bytes.Bytes.new()
+    assert w.a.send(mut real, w.now)
+    for at in 0..real.len() {
+        let bad = [b for b in real.view_of()]
+        bad[at] = bad[at] ^ (1 << w.rng.below(8)).to_u8()
+        // The reserved bytes and their number are sealed too, so not one bit can change.
+        assert !w.b.receive(bad, w.now)
+    }
+    for n in 0..real.len() { assert !w.b.receive(real.view_of()[0..n], w.now) }
+    assert w.b.receive(real, w.now)
+    assert !w.b.receive(real, w.now)
+    assert w.b.ready(id) == 5
+}
+
+/// What a broken friend could send: any bytes at all, properly sealed.
+test "a friend who sends nonsense is left, and nothing traps" (seed: u64) {
+    for round in 0..200 {
+        let w = world(seed * 1_000 + round, Weather {})
+        let _ = w.a.open(false)
+        for n in 0..6 {
+            let plain = [w.rng.below(256).to_u8() for _ in 0..1 + w.rng.below(90)]
+            plain[0] = w.rng.below(9).to_u8()
+            if w.rng.below(2) == 0 { for k in 3..std.num.min(plain.len(), 11) { plain[k] = if w.rng.below(3) == 0 { 255u8 } else { 0u8 } } }
+            let one = std.bytes.Bytes.new()
+            one.push_u32_le(KIND.to_u32())
+            one.push_u32_le(7u32)
+            one.push_u64_le(n)
+            let head = [b for b in one.view_of()]
+            std.crypto.chacha20_poly1305_seal(w.b.keys.send, nonce_of(n), head, plain, mut one)?
+            let _ = w.a.receive(one, w.now)
+            let out = std.bytes.Bytes.new()
+            while w.a.send(mut out, w.now) {}
+            let _ = w.a.due(w.now)
+        }
+        assert w.a.streams.len() <= STREAMS
+    }
+}
+
+test "silence is noticed, and a quiet session is not silent" {
+    let w = world(4, Weather {})
+    let end = w.now + 300_000_000_000
+    while step(mut w, end) {}
+    assert w.a.stands(w.now) && w.b.stands(w.now)
+    // Five minutes of nothing cost a packet every 15 seconds, and its answer.
+    assert w.there.sent <= 45
+    w.weather.loss = 1_000
+    for _ in 0..400 { let _ = step(mut w, w.now + 1_000_000_000) }
+    assert !w.a.stands(w.now)
+}
