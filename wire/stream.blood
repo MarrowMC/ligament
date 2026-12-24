@@ -66,9 +66,9 @@ fn Stream.missed(mut s: Stream, from: u64, to: u64) {
     }
 }
 
-/// How far everything has arrived without a hole.
-fn Stream.whole(s: Stream) -> u64 {
-    if s.got.spans.is_empty() || s.got.spans[0].from > s.in_.base { s.in_.base } else { s.got.spans[0].to }
+/// Bytes that arrived without a hole and were not read yet.
+fn Stream.ready(s: Stream) -> u64 {
+    if s.got.spans.is_empty() || s.got.spans[0].from > s.in_.base { 0 } else { s.got.spans[0].to - s.in_.base }
 }
 
 fn Stream.arrive(mut s: Stream, at: u64, data: [u8], end: bool) -> Fate {
@@ -90,7 +90,7 @@ fn Stream.arrive(mut s: Stream, at: u64, data: [u8], end: bool) -> Fate {
 
 /// Moves up to `max` bytes to `out`.
 fn Stream.read(mut s: Stream, mut out: std.bytes.Bytes, max: u64) -> u64 {
-    let n = std.num.min(s.whole() - s.in_.base, max)
+    let n = std.num.min(s.ready(), max)
     s.in_.take(s.in_.base, n, mut out)
     s.in_.base += n
     s.got.cut(0, s.in_.base)

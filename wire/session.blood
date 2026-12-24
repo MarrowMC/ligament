@@ -1,13 +1,6 @@
 /// A session between two people: streams both ways over datagrams that may be lost, doubled, late or
 /// forged. It owns no socket and no clock. Whoever does hands it what arrived and the time, and asks
-/// it what to send and when to come back.
-///
-/// A datagram is a head of 16 bytes, which the seal covers, and frames under it:
-///
-///     4, 0, 0, 0 | their number for this session, u32 | counter, u64 | sealed frames, tag
-///
-/// All numbers are small end first. The counter is the packet's number and the cipher's nonce, so no
-/// two packets of a key ever share one.
+/// it what to send and when to come back. `README.md` has the layout of a packet.
 namespace wire
 
 pub const HEAD: u64 = 16
@@ -100,10 +93,7 @@ pub fn Session.open(mut s: Session, bulk: bool) -> Option<u16> {
 }
 
 /// Gives as much of `data` as there is room for and says how much that was.
-pub fn Session.write(mut s: Session, id: u16, data: [u8]) -> u64 {
-    let i = s.find(id) ?? return 0
-    s.streams[i].give(data)
-}
+pub fn Session.write(mut s: Session, id: u16, data: [u8]) -> u64 { if s.find(id) is .Some(i) { s.streams[i].give(data) } else { 0 } }
 
 /// Nothing more will be written. What was is still sent.
 pub fn Session.finish(mut s: Session, id: u16) { if s.find(id) is .Some(i) { s.streams[i].finished = true } }
@@ -139,16 +129,10 @@ pub fn Session.flow(s: Session, id: u16) -> Flow {
 }
 
 /// Bytes that `write` would take now.
-pub fn Session.room(s: Session, id: u16) -> u64 {
-    let i = s.find(id) ?? return 0
-    s.streams[i].room()
-}
+pub fn Session.room(s: Session, id: u16) -> u64 { if s.find(id) is .Some(i) { s.streams[i].room() } else { 0 } }
 
 /// Bytes that `read` would give now.
-pub fn Session.ready(s: Session, id: u16) -> u64 {
-    let i = s.find(id) ?? return 0
-    s.streams[i].whole() - s.streams[i].in_.base
-}
+pub fn Session.ready(s: Session, id: u16) -> u64 { if s.find(id) is .Some(i) { s.streams[i].ready() } else { 0 } }
 
 /// The streams open now. Those the other side opened have the other side's parity.
 pub fn Session.open_streams(s: Session, mut out: Vec<u16>) {
@@ -175,9 +159,8 @@ fn Session.over(mut s: Session) {
     s.keys.wipe()
 }
 
-/// Gives back the memory that only a busy stretch needed. A session is idle most of its life.
+/// Gives back the memory that only a busy stretch needed, once no packet is on its way.
 fn Session.rest(mut s: Session) {
-    if s.first < s.count { return }
     s.flight = []
     s.scratch = std.bytes.Bytes.new()
     for t in mut s.streams {

@@ -7,18 +7,15 @@ const FULL: u64 = 1_200
 const CWND_MIN: u64 = 2 * FULL
 const CWND_START: u64 = 12_000
 const CWND_MAX: u64 = 4_194_304
-const RTT_START: u64 = 200 * MS
 /// Later packets that must have arrived before an earlier one counts as lost.
 const LATER: u64 = 3
 /// How long an acknowledgement may wait for a packet to travel with.
 const ACK_WAIT: u64 = 5 * MS
 /// What a timer may be late by, here and there.
 const SLACK: u64 = 8 * MS
-/// Doublings of the wait for an answer, at most. With more, a bad road would get a handful of tries
-/// before `SILENCE` ends it.
+/// Doublings of the wait for an answer. More would leave a bad road few tries before `SILENCE`.
 const TRIES_MAX: u64 = 3
-/// A sender may catch up on this much at once. The clock of Windows ticks every 16 ms, and a sender
-/// that wakes no more often still has to fill the road.
+/// A sender may catch up on this much at once, because the clock of Windows ticks every 16 ms.
 const BURST: u64 = 16 * MS
 
 /// What was in a packet, for when it is known to have arrived or to be lost.
@@ -40,11 +37,10 @@ pub struct Pace {
     /// Where doubling the window ends.
     enough: u64 = std.u64.MAX
     flying: u64 = 0
-    srtt: u64 = RTT_START
+    srtt: u64 = 200_000_000
     var: u64 = 100_000_000
     best: u64 = std.u64.MAX
-    /// Packets sent before this say nothing about the road any more: a loss among them was answered,
-    /// or they went another way.
+    /// Packets sent before this count no more: a loss among them was answered, or they went another way.
     since: u64 = 0
     /// When the next packet may go.
     next: u64 = 0
@@ -93,7 +89,6 @@ fn Pace.lost(mut p: Pace, s: Sent, now: u64) {
     p.cwnd = std.num.max(p.cwnd / 2, CWND_MIN)
     p.enough = p.cwnd
 }
-
 
 /// When to ask again if nothing is heard, or never.
 fn Pace.ask_at(p: Pace) -> u64 {

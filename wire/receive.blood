@@ -1,7 +1,7 @@
 /// What arrives.
 namespace wire
 
-enum Fate {
+@derive(Copy) enum Fate {
     Taken
     /// There is no room for it now. It counts as lost on the road, so they send it again.
     Later
@@ -10,7 +10,7 @@ enum Fate {
 }
 
 /// Reads numbers off the front of a packet, and zeros once anything was wrong.
-priv struct Reader { at: u64 = 0, fate: Fate = Fate.Taken }
+@derive(Copy) priv struct Reader { at: u64 = 0, fate: Fate = Fate.Taken }
 
 priv fn take(mut r: Reader, from: [u8], n: u64) -> u64 {
     if from.len() - r.at < n { r.fate = .Broken }
@@ -30,8 +30,7 @@ pub fn Session.receive(mut s: Session, datagram: [u8], now: u64) -> bool {
     if number >= PLACE_MAX || number < s.floor || s.seen.has(number) { return false }
     let clear = std.mem.take(mut s.scratch)
     clear.clear()
-    let real = (try std.crypto.chacha20_poly1305_open(s.keys.recv, nonce_of(number), datagram[..HEAD], datagram[HEAD..], mut clear)).is_ok()
-    let taken = real && s.accept(number, clear, now)
+    let taken = (try std.crypto.chacha20_poly1305_open(s.keys.recv, nonce_of(number), datagram[..HEAD], datagram[HEAD..], mut clear)).is_ok() && s.accept(number, clear, now)
     s.scratch = move clear
     taken
 }
@@ -149,10 +148,9 @@ fn Session.sweep(mut s: Session, now: u64) {
     s.lost_at = std.u64.MAX
     for k in s.first..s.known {
         let p = s.flight[k & (s.flight.len() - 1)]
-        if !p.live { continue }
-        // Out for longer than an answer takes, while later ones arrived.
+        // Later ones arrived. This one may still take a little longer than an answer does.
         let until = p.at + std.num.max(s.pace.srtt * 9 / 8, SLACK)
-        if s.known - k > LATER || until <= now { s.lose(k, now) } else { s.lost_at = std.num.min(s.lost_at, until) }
+        if p.live && (s.known - k > LATER || until <= now) { s.lose(k, now) } else if p.live { s.lost_at = std.num.min(s.lost_at, until) }
     }
     s.settle()
 }

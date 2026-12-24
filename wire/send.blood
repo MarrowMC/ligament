@@ -12,8 +12,8 @@ pub fn Session.send(mut s: Session, mut out: std.bytes.Bytes, now: u64) -> bool 
     let quiet = next is .None && word is .None
     let ping = quiet && (s.probes > 0 || now >= s.said_at + HEARTBEAT)
     if quiet && !ping && !s.leaving && s.owe_at > now { return false }
-    if ping { s.rest() }
-    let p = Sent { at: now }
+    if ping && s.first == s.count { s.rest() }
+    let p = Sent { at: now, live: ping }
     let plain = std.mem.take(mut s.scratch)
     plain.clear()
     if s.leaving { plain.push_byte(BYE) }
@@ -21,16 +21,11 @@ pub fn Session.send(mut s: Session, mut out: std.bytes.Bytes, now: u64) -> bool 
     if s.owed > 0 { s.put_ack(mut plain, now) }
     if word is .Some(i) { s.put_word(mut plain, i, mut p) }
     if next is .Some(i) { s.put_data(mut plain, i, mut p) }
-    if ping {
-        plain.push_byte(PING)
-        p.live = true
-    }
+    if ping { plain.push_byte(PING) }
     s.seal(plain, mut out, mut p)
     s.scratch = move plain
-    if s.leaving {
-        s.byes -= 1
-        if s.byes == 0 { s.over() }
-    }
+    if s.leaving { s.byes -= 1 }
+    if s.byes == 0 { s.over() }
     true
 }
 
@@ -89,9 +84,7 @@ priv fn Session.put_ack(mut s: Session, mut out: std.bytes.Bytes, now: u64) {
 }
 
 priv fn Session.put_word(mut s: Session, mut out: std.bytes.Bytes, i: u64, mut p: Sent) {
-    p.live = true
-    p.about = s.streams[i].id
-    p.word = s.streams[i].word
+    p = Sent { live: true, about: s.streams[i].id, word: s.streams[i].word, ..p }
     s.streams[i].word = PADDING
     out.push_byte(p.word)
     out.push_u16_le(p.about)
@@ -104,10 +97,7 @@ priv fn Session.put_data(mut s: Session, mut out: std.bytes.Bytes, i: u64, mut p
     // The end is not a byte that is sent but a mark on the last one.
     let len = std.num.min(std.num.min(span.to, s.streams[i].end) - span.from, room)
     let end = span.from + len == s.streams[i].end && span.to > s.streams[i].end
-    p.live = true
-    p.stream = s.streams[i].id
-    p.from = span.from
-    p.to = span.from + len + if end { 1 } else { 0 }
+    p = Sent { live: true, stream: s.streams[i].id, from: span.from, to: span.from + len + if end { 1 } else { 0 }, ..p }
     out.push_byte(if end { DATA_END } else { DATA })
     out.push_u16_le(p.stream)
     out.push_u64_le(p.from)
@@ -144,8 +134,7 @@ priv fn Session.widen(mut s: Session, now: u64) {
         s.lose(s.first, now)
         return s.settle()
     }
-    let size = std.num.max(old * 2, FLIGHT_MIN)
-    let next = Vec.filled(size, Sent {})
-    for k in s.first..s.count { next[k & (size - 1)] = s.flight[k & (old - 1)] }
+    let next = Vec.filled(std.num.max(old * 2, FLIGHT_MIN), Sent {})
+    for k in s.first..s.count { next[k & (next.len() - 1)] = s.flight[k & (old - 1)] }
     s.flight = move next
 }

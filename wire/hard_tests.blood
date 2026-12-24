@@ -177,7 +177,7 @@ test "times measured on the old way do not count on the new one" {
     let _ = hand_over(mut w.a, mut w.b, w.now, 0)
     w.a.moved(w.now + MS)
     let _ = hand_over(mut w.b, mut w.a, w.now + 5 * MS, 0)
-    assert w.a.delay() == RTT_START
+    assert w.a.delay() == Pace {}.srtt
 }
 
 test "one lost goodbye is not half a minute of waiting" {

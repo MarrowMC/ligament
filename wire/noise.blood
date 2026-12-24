@@ -3,8 +3,6 @@
 /// The one who dials knows the other's public key and a secret, both out of an invite. After one
 /// message each way both hold two keys nobody else has, and each knows who the other is. Nothing
 /// here reads a clock or a random source, so a recorded handshake replays byte for byte.
-///
-/// Checked against the vectors of the cacophony project in `noise_tests.blood`.
 namespace wire
 
 /// The handshake did not hold: a wrong key, a wrong secret or a changed byte. Which one is not said.
@@ -56,11 +54,8 @@ priv fn hmac(key: [u8; 32], a: [u8], b: [u8]) -> [u8; 32] {
 priv struct Talk { ck: [u8; 32], h: [u8; 32], k: [u8; 32], n: u64 }
 
 priv fn talk(prologue: [u8], host: [u8; 32]) -> Talk {
-    let h = std.crypto.blake2s_256(std.bytes.of_str(NAME))
-    let t = Talk { ck: h, h, k: [0; 32], n: 0 }
-    said(mut t, prologue)
-    said(mut t, host)
-    move t
+    let ck = hash(std.bytes.of_str(NAME), b"", b"")
+    Talk { ck, h: hash(hash(ck, prologue, b""), host, b""), k: [0; 32], n: 0 }
 }
 
 priv fn said(mut t: Talk, bytes: [u8]) { t.h = hash(t.h, bytes, b"") }
