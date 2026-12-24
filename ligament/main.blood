@@ -171,8 +171,8 @@ priv fn join(a: Asked) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys
 priv fn say_event(e: reach.Event) needs { std.sys.Stdio } {
     match e {
         .Ready => ()
-        .NoRelay => say("The relay does not answer. Still trying ...")
-        .Joined { name, .. } => say("$name joined.")
+        .NoRelay => say("The relay does not answer, or is full. Still trying ...")
+        .Joined { name } => say("$name joined.")
         .Moved { name, direct } => say("${called(name)}: ${if direct { "connected directly now." } else { "going through the relay now." }}")
         .Gone { name, why: w } => if name != "" { say("$name left. ${why(w)}") }
     }

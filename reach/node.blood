@@ -12,10 +12,9 @@ const LETTERS: u64 = 64
 pub enum Event {
     /// The relay has us: the room is held, or the friend can be reached.
     Ready
-    /// The relay has not answered for a while. We go on asking.
+    /// The relay has not answered for a while, or has no room. We go on asking.
     NoRelay
-    /// They are here. Packets that carry `number` are theirs.
-    Joined { number: u32, name: str }
+    Joined { name: str }
     Moved { name: str, direct: bool }
     Gone { name: str, why: Why }
 }
@@ -97,7 +96,7 @@ pub fn is_near(relay: std.sys.SocketAddr) -> bool {
 
 priv fn Node.arrived(mut n: Node, i: u64) {
     let (who, number) = (n.peers[i].who, n.peers[i].number)
-    n.tell(.Joined { number, name: n.peers[i].name.clone() })
+    n.tell(.Joined { name: n.peers[i].name.clone() })
     // The same device from before, whose program ended without a goodbye.
     n.peers.retain { p => p.who != who || p.number == number }
 }
@@ -112,7 +111,8 @@ priv fn Node.seated(mut n: Node, msg: [u8], now: u64) {
     let first = n.place.seen is .None
     match n.place.hear(msg, now) {
         .Same => return
-        .No(why) => if n.peers.is_empty() { n.over = .Some(why) }
+        // A host goes on asking.
+        .No(why) => if n.place.key is .None && n.peers.is_empty() { n.over = .Some(why) }
         .New => {
             if first { n.tell(.Ready) }
             if !n.config.hidden {
@@ -274,7 +274,7 @@ pub fn Guest.receive(mut g: Guest, from: std.sys.SocketAddr, datagram: [u8], now
     let .Some(got) = g.dialling.answer(msg) else { return }
     let (keys, theirs) = move got
     g.node.peers.push(Peer.new(g.node.place.host, "", move keys, g.dialling.number, theirs, true, way, g.node.dice.roll(), now))
-    g.node.tell(.Joined { number: g.dialling.number, name: "" })
+    g.node.tell(.Joined { name: "" })
 }
 
 pub fn Guest.send(mut g: Guest, mut out: std.bytes.Bytes, now: u64) -> Option<std.sys.SocketAddr> {

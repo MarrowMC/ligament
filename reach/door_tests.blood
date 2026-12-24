@@ -82,6 +82,14 @@ test "a new device waits for the owner, and one that was let in is not asked abo
     assert s.guests[other].node.over == .Some(.BadInvite)
 }
 
+test "a host that finds the relay full goes on asking, and not without a pause" {
+    let s = street(7)
+    s.host.node.place.asked = true
+    s.host.node.place.next = s.now + SECOND
+    s.host.receive(RELAY, [NONE, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, Why.Full.code()], s.now, s.wall)
+    assert s.host.node.over is .None && s.host.due(s.now) == s.now + SECOND
+}
+
 test "an owner's no is heard, and a blocked device stays out even with a new link" {
     let s = street(2)
     let g = s.dial(ADA, s.host.invite(Terms {}), 1)
