@@ -48,7 +48,7 @@ What happened is in `node.events`, who waits for a yes or no in `door.knocks`, a
 | Added to a carried packet | 5 bytes |
 
 Between two programs on one Windows 11 PC, a small message went there and back through the tunnel in 1.5 to 2.1 ms,
-against 0.3 to 0.5 ms without it, and 200 MB at 40 to 54 MB/s on the direct way. Much of the added time is Windows,
+against 0.3 to 0.5 ms without it, and 200 MB at 29 to 54 MB/s on the direct way. Much of the added time is Windows,
 which ends a short sleep half a ms late.
 
 Not here: IPv6 between friends (the formats have room for it), asking the router for a port, TCP where UDP is
