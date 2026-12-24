@@ -8,6 +8,8 @@ pub struct Fact {
     pub reaches_out: bool
     /// Bytes to download. A file that two mods share counts for one of them.
     pub left: u64
+    /// Marrow can swap this version in while the game runs: it has no blocks, items or entities.
+    pub live: bool = false
 }
 
 /// What a player has of their own.
@@ -37,17 +39,14 @@ pub struct Change {
     pub lost: Vec<str> = []
     /// The other Minecraft is an older one, which does not open the worlds there are.
     pub too_old: bool = false
+    /// The game has to start again for it. One mod that cannot be swapped in while it runs is enough.
+    pub restarts: bool = false
     /// Bytes to download.
     pub left: u64 = 0
 }
 
 /// Whether it can be offered at all.
 pub fn Change.is_possible(c: Change) -> bool { c.lost.is_empty() && !c.too_old }
-
-/// The game is made of something else, so it has to start again.
-pub fn Change.restarts(c: Change) -> bool {
-    c.game is .Some(_) || c.added.len() + c.updated.len() + c.removed.len() + c.back.len() > 0
-}
 
 /// Something in a world may be lost, and Marrow only warns, so worlds are copied before the game
 /// starts with it.
@@ -58,11 +57,12 @@ pub fn Change.needs_backup(c: Change) -> bool { c.game is .Some(_) || c.removed.
 /// before they put a revision out.
 pub fn Follow.change(f: Follow, mine: Mine, facts: Vec<Fact>) -> Change {
     let to: view Pack = f.seen
-    let c = Change { hash: to.hash }
+    let c = Change { hash: to.hash, restarts: f.have is .None }
     for m in to.mods {
-        c.moves(loaded(f.have, mine.extras, m.id), m)
         let at = (try facts.view_of().binary_search_by({ f => f.mod.id.cmp(m.id) })).ok()
         if at is .Some(i) && facts[i].mod.matches(m) {
+            // Marrow swaps in nothing that asks for more than the game was started with.
+            c.moves(loaded(f.have, mine.extras, m.id), m, facts[i].live && !facts[i].reaches_out)
             c.left += facts[i].left
             if facts[i].reaches_out && !mine.trusted.contains(m.id) { c.outside.push(m.id.clone()) }
         } else {
@@ -80,14 +80,16 @@ pub fn Follow.change(f: Follow, mine: Mine, facts: Vec<Fact>) -> Change {
     for m in p.mods {
         if to.find(m.id) is .Some(_) { continue }
         // The player's own takes the place of one the pack gave up.
-        match loaded(.None, mine.extras, m.id) { .Some(e) => c.moves(.Some(m), e), .None => c.removed.push(m.id.clone()) }
+        match loaded(.None, mine.extras, m.id) { .Some(e) => c.moves(.Some(m), e, false), .None => c.removed.push(m.id.clone()) }
     }
+    if c.needs_backup() || !c.outside.is_empty() { c.restarts = true }
     c
 }
 
-priv fn Change.moves(mut c: Change, was: Option<view Mod>, m: Mod) {
+priv fn Change.moves(mut c: Change, was: Option<view Mod>, m: Mod, live: bool) {
+    if was is .Some(w) && w.matches(m) { return }
+    if !live { c.restarts = true }
     let .Some(w) = was else { return c.added.push(m.id.clone()) }
-    if w.matches(m) { return }
     if rank(w.version, m.version) is .Greater { c.back.push(m.id.clone()) } else { c.updated.push(m.id.clone()) }
 }
 
@@ -102,16 +104,29 @@ priv fn stays_out(e: Mod, p: Pack) -> bool { if p.find(e.id) is .Some(i) { !p.mo
 
 /// The words on the button, or nothing while there is nothing to press. `running` says the game is
 /// open, and `name` turns an id into what players call it.
-pub fn Change.button(c: Change, running: bool, world: World, name: str -> str) -> Option<str> {
-    let news = c.restarts() || !c.outside.is_empty()
-    if !c.is_possible() || (!news && world is .Closed) { return .None }
-    let out = if world is .Closed { "Get ready" } else if running && c.restarts() { "Restart and join" } else { "Join" }
+pub fn Guest.button(g: Guest, c: Change, running: bool, name: str -> str) -> Option<str> {
+    let news = c.restarts || c.added.len() + c.updated.len() > 0
+    if !c.is_possible() || (!news && g.world is .Closed) { return .None }
+    if g.inside && !c.restarts {
+        // The game goes on, and all there can be is mods that come into it.
+        if !news { return .Some("Play on") }
+        let (verb, ids): (str, view Vec<str>) = if c.added.is_empty() { ("Update", c.updated) } else { ("Add", c.added) }
+        return .Some("${verb} ${list(ids, 2, { id => short(name(id)) })}")
+    }
+    let out = if g.world is .Closed { "Get ready" } else if running { "Restart and join" } else { "Join" }
     // One thing fits, so it is the one that most needs a yes. The line has the rest.
     for (verb, ids, after) in c.parts() {
         if !ids.is_empty() { return .Some("${out}: ${verb}${list(ids, 2, { id => short(name(id)) })}${after}") }
     }
-    if c.game is .Some(g) { out.push(": moves to Minecraft ${g}") }
+    if c.game is .Some(to) { out.push(": moves to Minecraft ${to}") }
     .Some(out)
+}
+
+/// What becomes of a player in the world who does not press, for beside the button.
+pub fn Guest.without(g: Guest, now: u64) -> Option<str> {
+    let stage = g.stage(now)
+    if stage is .Behind { return .Some("the world has this already: you may drop out of it, and can only come back with this") }
+    if stage is .Offer && g.inside { .Some("you can play on without this") } else { .None }
 }
 
 /// Everything about it in one line, for under the button.

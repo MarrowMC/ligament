@@ -12,12 +12,17 @@ pub const PATIENCE: u64 = 900 * SECOND
     Meeting
     /// Show the change and its button. Whoever does not press stays where they are, and that is a no.
     Offer
+    /// The same, to a player in a world that went on without them: its mods changed while it was open,
+    /// and Marrow would not let them in as they are. Whether they can stay is not known, so say so.
+    Behind
     /// They said yes: fetch the files, whatever the game is doing, and call `ready`.
     Get
     /// All is here. The game starts when the world is open.
     Wait
     /// Start the game into the world, closing it first if it still runs, and call `joined`.
     Join
+    /// Swap the new mods into the running game and call `joined`, or `rest` if Marrow refuses.
+    Swap
     /// In the world.
     Play
     /// The owner said two things that do not go together. Ask whether to `settle` or to stay.
@@ -31,6 +36,8 @@ pub struct Guest {
     pub world: World = .Closed
     pub wishes: Vec<Wish> = []
     inside: bool = false
+    /// What they said yes to goes into the running game.
+    swaps: bool = false
     /// They want to be in the world, and how long that holds without one.
     until: Option<u64> = .None
 
@@ -46,8 +53,8 @@ pub fn Guest.stage(g: Guest, now: u64) -> Stage {
     let .Some(f) = g.follow else { return .Meeting }
     if f.split is .Some(_) { return .Split }
     if f.agreed { return .Get }
-    if !f.is_current() { return .Offer }
-    if g.inside { return .Play }
+    if !f.is_current() { return if g.inside && !(f.have is .Some(h) && h.meets(f.seen)) { .Behind } else { .Offer } }
+    if g.inside { return if g.swaps { .Swap } else { .Play } }
     if now >= (g.until ?? 0) { .Offer } else if g.world is .Open { .Join } else { .Wait }
 }
 
@@ -60,6 +67,7 @@ pub fn Guest.press(mut g: Guest, c: Change, now: u64) -> bool {
     let fits = f.split is .None && c.hash == f.seen.hash && c.is_possible()
     if fits {
         f.agreed = !f.is_current()
+        if f.agreed { g.swaps = g.inside && !c.restarts }
         g.until = if g.world is .Closed { .None } else { .Some(now + PATIENCE) }
     }
     g.follow = .Some(move f)
@@ -73,13 +81,17 @@ pub fn Guest.ready(mut g: Guest, hash: [u8; 32], now: u64) {
     if f.agreed && f.seen.hash == hash {
         f.have = .Some(f.seen.clone())
         f.agreed = false
+        g.inside = g.inside && g.swaps
         if g.until is .Some(_) { g.until = .Some(now + PATIENCE) }
     }
     g.follow = .Some(move f)
 }
 
-/// The game is in the world.
-pub fn Guest.joined(mut g: Guest) { g.inside = true }
+/// The game is in the world, and made of the pack they said yes to.
+pub fn Guest.joined(mut g: Guest) {
+    g.inside = true
+    g.swaps = false
+}
 
 /// The player closed the game or called it off, or it could not be done. Nothing starts by itself now.
 pub fn Guest.rest(mut g: Guest) {
@@ -148,8 +160,6 @@ priv fn Guest.accept(mut g: Guest, kind: u8, body: [u8], now: u64) fails { Refus
     if kind == PACK {
         let p = Pack.read(body)?
         g.wishes.retain { w => !p.grants(w.id, w.version) }
-        // The world they were in is of the pack before.
-        if g.world is .Open { g.turn(.Coming, now) }
         let f = g.follow.take() ?? Follow { seen: p.clone() }
         let theirs = f.hear(move p)
         g.follow = .Some(move f)

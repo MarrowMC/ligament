@@ -71,6 +71,12 @@ pub fn Pack.next(p: Pack, key: [u8; 32], name: str, game: str, move mods: Vec<Mo
     if n.name == p.name && n.plays_like(p) { .None } else { .Some(move n) }
 }
 
+/// Whether Marrow's check at the door comes out the same for both. It counts the mods for both sides.
+fn Pack.meets(p: Pack, q: Pack) -> bool {
+    let (mine, theirs) = ([m.clone() for m in p.mods if m.side is .Both], [m.clone() for m in q.mods if m.side is .Both])
+    p.game == q.game && mine == theirs
+}
+
 /// Whether the game is made of the same things with either.
 fn Pack.plays_like(p: Pack, q: Pack) -> bool { p.game == q.game && p.mods == q.mods }
 

@@ -1,7 +1,10 @@
 namespace together
 
 /// What the registry says when the owner told the truth.
-priv fn facts_of(p: Pack) -> Vec<Fact> { [Fact { mod: m.clone(), reaches_out: false, left: 0 } for m in p.mods] }
+fn facts_of(p: Pack) -> Vec<Fact> { [Fact { mod: m.clone(), reaches_out: false, left: 0, live: is_live(m) } for m in p.mods] }
+
+/// These have no blocks, items or entities.
+fn is_live(m: Mod) -> bool { m.id.starts_with("wish-") || m.id.starts_with("zoom") }
 
 priv fn change(from: Pack, to: Pack, mine: Mine, facts: Vec<Fact>) -> Change { Follow { seen: to.clone(), have: .Some(from.clone()) }.change(mine, facts) }
 
@@ -11,8 +14,11 @@ priv fn fresh(to: Pack, mine: Mine, facts: Vec<Fact>) -> Change { Follow { seen:
 priv fn words(from: Vec<Mod>, to: Vec<Mod>, mine: Mine) -> (str, str) fails { Refused } {
     let (p, q) = (pack_of(from.clone())?, pack_of(to.clone())?)
     let c = change(p, q, mine, facts_of(q))
-    (c.button(true, .Open, { id => named(id) }) ?? "", c.line({ id => named(id) }))
+    (pressed(c, true, .Open) ?? "", c.line({ id => named(id) }))
 }
+
+/// The button of somebody who is not in the world.
+priv fn pressed(c: Change, running: bool, world: World) -> Option<str> { Guest { name: "Sam", world }.button(c, running, { id => named(id) }) }
 
 priv fn named(id: str) -> str {
     match id {
@@ -46,14 +52,14 @@ test "a mod that newly reaches outside the game comes first, and none of them hi
     let facts = [Fact { mod: m.clone(), reaches_out: m.id != "f", left: 3_000_000 } for m in to.mods]
     let c = fresh(to, Mine { trusted: ["a"] }, facts)
     assert c.outside == ["b", "c", "d", "e"] && c.left == 18_000_000
-    assert c.button(false, .Coming, { id => named(id) }) == .Some("Join: lets b and 3 more reach outside the game")
+    assert pressed(c, false, .Coming) == .Some("Join: lets b and 3 more reach outside the game")
     assert c.line({ id => named(id) }) == "lets b, c, d and e reach outside the game; adds a, b and 4 more; downloads 17 MB"
 }
 
-test "a mod that already was here asks once it reaches outside, and the game need not restart for it" {
+test "a mod that already was here asks once it reaches outside, and the game restarts to let it" {
     let p = pack_of([mod_of("jei", "1")])?
     let c = change(p, p, Mine {}, [Fact { mod: p.mods[0].clone(), reaches_out: true, left: 0 }])
-    assert !c.restarts() && c.button(true, .Open, { id => named(id) }) == .Some("Join: lets JEI reach outside the game")
+    assert c.restarts && pressed(c, true, .Open) == .Some("Restart and join: lets JEI reach outside the game")
 }
 
 test "the owner's word is not taken: a mod the registry has otherwise cannot be pressed" {
@@ -61,7 +67,7 @@ test "the owner's word is not taken: a mod the registry has otherwise cannot be 
     let facts = facts_of(to)
     facts[1].mod.sum[3] = facts[1].mod.sum[3] ^ 1u8
     let c = fresh(to, Mine {}, facts)
-    assert c.lost == ["mekanism"] && c.button(false, .Coming, { id => named(id) }) is .None
+    assert c.lost == ["mekanism"] && pressed(c, false, .Coming) is .None
     assert c.line({ id => named(id) }) == "the registry does not have Mekanism as this pack does"
     assert fresh(to, Mine {}, []).lost.len() == 2
 }
@@ -70,20 +76,20 @@ test "the button says what a press will do" {
     let p = pack_of([mod_of("jei", "1")])?
     let q = pack_of([mod_of("jei", "2")])?
     let c = change(p, q, Mine {}, facts_of(q))
-    assert c.button(true, .Open, { id => named(id) }) == .Some("Restart and join: updates JEI")
-    assert c.button(false, .Coming, { id => named(id) }) == .Some("Join: updates JEI")
-    assert c.button(false, .Closed, { id => named(id) }) == .Some("Get ready: updates JEI")
+    assert pressed(c, true, .Open) == .Some("Restart and join: updates JEI")
+    assert pressed(c, false, .Coming) == .Some("Join: updates JEI")
+    assert pressed(c, false, .Closed) == .Some("Get ready: updates JEI")
     let same = change(p, p, Mine {}, facts_of(p))
-    assert same.button(true, .Open, { id => named(id) }) == .Some("Join") && same.line({ id => named(id) }).is_empty()
-    assert same.button(false, .Closed, { id => named(id) }) is .None
+    assert pressed(same, false, .Open) == .Some("Join") && same.line({ id => named(id) }).is_empty()
+    assert pressed(same, false, .Closed) is .None
 }
 
 test "another Minecraft is said and backed up for" {
     let p = pack_of([mod_of("jei", "1")])?
     let q = p.next(key_of(7u8), p.name, "26.5", [mod_of("jei", "1")])? ?? fail Refused {}
     let c = change(p, q, Mine {}, facts_of(q))
-    assert c.restarts() && c.needs_backup()
-    assert c.button(true, .Open, { id => named(id) }) == .Some("Restart and join: moves to Minecraft 26.5")
+    assert c.restarts && c.needs_backup()
+    assert pressed(c, true, .Open) == .Some("Restart and join: moves to Minecraft 26.5")
     assert c.line({ id => named(id) }) == "moves to Minecraft 26.5; backs up your worlds first"
 }
 
@@ -91,10 +97,10 @@ test "an older Minecraft is not offered, because it would not open the worlds" {
     let p = pack_of([mod_of("jei", "1")])?
     let q = p.next(key_of(7u8), p.name, "26.3.9", [mod_of("jei", "1")])? ?? fail Refused {}
     let c = change(p, q, Mine {}, facts_of(q))
-    assert !c.is_possible() && c.button(true, .Open, { id => named(id) }) is .None
+    assert !c.is_possible() && pressed(c, true, .Open) is .None
     assert c.line({ id => named(id) }) == "goes back to Minecraft 26.3.9, which cannot open the worlds you have"
     let h = Host { pack: p.clone() }
-    assert !h.publish(q.clone()) && h.pack.hash == p.hash
+    assert !h.publish(q.clone(), c) && h.pack.hash == p.hash
 }
 
 test "a long name is cut on the button and whole in the line" {
@@ -127,8 +133,28 @@ test "a mod they already had at that version changes nothing" {
     let mine = Mine { extras: [client("jei", "1")] }
     let p = pack_of([mod_of("mekanism", "1")])?
     let q = after(p, [mod_of("mekanism", "1"), mod_of("jei", "1")])?
-    assert !change(p, q, mine, facts_of(q)).restarts()
-    assert !change(q, p, mine, facts_of(p)).restarts()
+    assert !change(p, q, mine, facts_of(q)).restarts
+    assert !change(q, p, mine, facts_of(p)).restarts
+}
+
+test "a change is live only if every mod of it is, and restarts when nobody knows" {
+    let p = pack_of([mod_of("jei", "1"), mod_of("zoom", "1")])?
+    let live = after(p, [mod_of("jei", "1"), mod_of("zoom", "2"), mod_of("zoom-more", "1")])?
+    assert !change(p, live, Mine {}, facts_of(live)).restarts
+    // One of them has blocks.
+    let one = after(p, [mod_of("jei", "2"), mod_of("zoom", "2")])?
+    assert change(p, one, Mine {}, facts_of(one)).restarts
+    // An older version and a mod less may cost a world something, and it is copied while it is closed.
+    let less = after(p, [mod_of("jei", "1")])?
+    assert change(p, less, Mine {}, facts_of(less)).restarts
+    let older = after(p, [mod_of("jei", "1"), mod_of("zoom", "0")])?
+    assert change(p, older, Mine {}, facts_of(older)).restarts
+    // What reaches outside is never swapped in, even if it is trusted.
+    let facts = facts_of(live)
+    facts[2].reaches_out = true
+    assert change(p, live, Mine { trusted: ["zoom-more"] }, facts).restarts
+    // There is no game to swap anything into yet.
+    assert fresh(live, Mine {}, facts_of(live)).restarts
 }
 
 test "versions are ordered as the registry's are" {

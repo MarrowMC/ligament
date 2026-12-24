@@ -30,14 +30,15 @@ pub fn Host.turn(mut h: Host, world: World) {
     h.world = world
 }
 
-/// Puts out what `Pack.next` made of the owner's mods. It is meant for the click that starts the world,
-/// so that ten mods added one by one are one change to a friend, and the newest pack is always the one
-/// that the world is made of. False if it does not come next, or is for an older Minecraft, which would
-/// not open the world: that takes a pack of its own.
-pub fn Host.publish(mut h: Host, move p: Pack) -> bool {
-    if p.before != h.pack.hash || rank(p.game, h.pack.game) is .Less { return false }
+/// Puts out what `Pack.next` made of the owner's mods, once they pressed for `c`, their own change to it.
+/// Do it when the world starts or starts again with them, or right after they were swapped in. So ten
+/// mods added one by one are one change to a friend, and the newest pack is always the one the world is
+/// made of. False if it does not come next or cannot be made, as for an older Minecraft: that takes a
+/// pack of its own.
+pub fn Host.publish(mut h: Host, move p: Pack, c: Change) -> bool {
+    if p.before != h.pack.hash || c.hash != p.hash || !c.is_possible() { return false }
     h.pack = move p
-    if h.world is .Open { h.world = .Coming }
+    if h.world is .Open && c.restarts { h.world = .Coming }
     // One that was taken and then left out after all has its answer too.
     h.suggestions.retain { s => !s.taken && !h.pack.grants(s.id, s.version) }
     true

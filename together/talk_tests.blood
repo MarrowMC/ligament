@@ -12,6 +12,9 @@ priv struct Player {
     /// What the game was last started with, and how often it was.
     game: Vec<Mod> = []
     starts: u64 = 0
+    /// How often mods were swapped into it, and whether that was always possible.
+    swaps: u64 = 0
+    fair: bool = true
     presses: u64 = 0
     /// Packs they said yes to.
     yes: Vec<Pack> = []
@@ -79,7 +82,16 @@ priv fn work(mut p: Player, now: u64) {
                 p.starts += 1
                 p.g.joined()
             }
-            .Meeting | .Offer | .Wait | .Play | .Split => return
+            .Swap => {
+                let .Some(f) = p.g.follow else { return }
+                let game = f.mods(p.mine.extras)
+                p.fair = p.fair && p.g.world is .Open && game.all({ m => p.game.contains(m) || is_live(m) })
+                    && p.game.all({ m => game.any({ n => n.id == m.id }) })
+                p.game = move game
+                p.swaps += 1
+                p.g.joined()
+            }
+            .Meeting | .Offer | .Behind | .Wait | .Play | .Split => return
         }
     }
 }
@@ -89,7 +101,8 @@ priv fn host_of(n: u64) -> Host fails { Refused } { Host { pack: pack_of(many(n)
 /// The owner's click. False if there is nothing new to put out.
 priv fn put_out(mut h: Host, game: str, move mods: Vec<Mod>) -> bool fails { Refused } {
     let .Some(p) = h.pack.next(key_of(7u8), "Alex's pack", game, move mods)? else { return false }
-    h.publish(p)
+    let c = Follow { seen: p.clone(), have: .Some(h.pack.clone()) }.change(Mine {}, facts_of(p))
+    h.publish(p, c)
 }
 
 priv fn publish(mut h: Host, n: u64) -> bool fails { Refused } { put_out(mut h, "26.4.1", many(n))? }
@@ -132,6 +145,62 @@ test "the owner adds a mod while they play: one click, one restart, the same wor
     assert p.g.stage(NOW) is .Play && p.starts == 2 && p.presses == 2 && p.game == h.pack.mods
 }
 
+/// The owner puts `mod` into the pack, and the friend hears of it.
+priv fn put_in(mut h: Host, mut p: Player, mut rng: std.rand.Rng, move mod: Mod) -> bool fails { Refused } {
+    let mods = h.pack.mods.clone()
+    mods.push(move mod)
+    put_out(mut h, "26.4.1", move mods)? && talk(mut h, mut p, mut rng, 50, NOW)
+}
+
+test "a change that needs no restart is one click too, and the world stays open" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(15))
+    assert playing(mut h, mut p, mut rng, NOW) && put_in(mut h, mut p, mut rng, mod_of("zoom", "1"))?
+    // Marrow's check at the door now differs for them, so they are told.
+    assert h.world is .Open && p.g.world is .Open && p.g.stage(NOW) is .Behind
+    assert p.g.without(NOW) == .Some("the world has this already: you may drop out of it, and can only come back with this")
+    work(mut p, NOW)
+    assert p.game.len() == 3 && !p.line.is_ready(h)
+    let c = offered(p) ?? fail Refused {}
+    assert p.g.button(c, true, { id => id.clone() }) == .Some("Add zoom") && press(mut p, NOW)
+    assert p.g.stage(NOW) is .Get
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Play && p.game == h.pack.mods && p.starts == 1 && p.swaps == 1 && p.presses == 2
+    assert talk(mut h, mut p, mut rng, 50, NOW) && p.line.is_ready(h)
+}
+
+test "a mod only their own game would need can be left for later" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(16))
+    assert playing(mut h, mut p, mut rng, NOW) && put_in(mut h, mut p, mut rng, client("zoom", "1"))?
+    assert p.g.stage(NOW) is .Offer && p.g.without(NOW) == .Some("you can play on without this")
+    // With blocks in the next one, the two are one change, and it restarts.
+    assert put_in(mut h, mut p, mut rng, mod_of("blocks", "1"))? && h.world is .Coming && p.g.without(NOW) is .None
+    h.turn(.Open)
+    assert talk(mut h, mut p, mut rng, 50, NOW)
+    let c = offered(p) ?? fail Refused {}
+    assert p.g.button(c, true, { id => id.clone() }) == .Some("Restart and join: adds blocks and zoom") && press(mut p, NOW)
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Play && p.starts == 2 && p.swaps == 0 && p.presses == 2
+}
+
+test "a live change the game does not take, or that comes too late for it, is a restart" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(17))
+    assert playing(mut h, mut p, mut rng, NOW) && put_in(mut h, mut p, mut rng, mod_of("zoom", "1"))? && press(mut p, NOW)
+    p.g.ready(h.pack.hash, NOW)
+    assert p.g.stage(NOW) is .Swap
+    p.g.rest()
+    let c = offered(p) ?? fail Refused {}
+    assert p.g.stage(NOW) is .Offer && p.g.button(c, true, { id => id.clone() }) == .Some("Restart and join")
+    // The world is gone while they fetch, so there is nothing left to swap into.
+    assert press(mut p, NOW)
+    work(mut p, NOW)
+    assert p.starts == 2 && put_in(mut h, mut p, mut rng, mod_of("zoom-more", "1"))? && press(mut p, NOW)
+    cut(mut p, NOW)
+    p.g.meet()
+    assert talk(mut h, mut p, mut rng, 50, NOW)
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Play && p.starts == 3 && p.swaps == 0 && p.game == h.pack.mods
+}
+
 test "the owner only starts again, and the friend is back without a click" {
     let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(3))
     assert playing(mut h, mut p, mut rng, NOW)
@@ -157,7 +226,7 @@ test "a friend who was away sees three revisions as one change" {
     p.g.meet()
     assert talk(mut h, mut p, mut rng, 50, NOW) && p.g.stage(NOW) is .Offer
     let c = offered(p) ?? fail Refused {}
-    assert c.added.len() == 3 && c.button(false, .Coming, { id => id.clone() }) == .Some("Join: adds create and 2 more")
+    assert c.added.len() == 3 && p.g.button(c, false, { id => id.clone() }) == .Some("Join: adds create and 2 more")
     assert press(mut p, NOW)
     work(mut p, NOW)
     assert p.g.stage(NOW) is .Play && p.presses == 2 && p.game == h.pack.mods
@@ -211,7 +280,7 @@ test "an owner who vanishes is waited for a while, and no game opens by itself a
     p.g.meet()
     assert talk(mut h, mut p, mut rng, 50, late) && p.g.stage(late) is .Offer
     let c = offered(p) ?? fail Refused {}
-    assert c.button(false, .Coming, { id => id.clone() }) == .Some("Join")
+    assert p.g.button(c, false, { id => id.clone() }) == .Some("Join")
 }
 
 test "a world that closed for good starts nobody's game, and neither does a player who left" {
@@ -402,7 +471,8 @@ test "every friend ends at the owner's pack, with their own mods, and never by a
         now += rng.below(200) * SECOND
         match rng.below(6) {
             0 => {
-                let mods = many(rng.below(14))
+                // Half the time it is what they have and something small.
+                let mods = if rng.below(2) == 0 { many(rng.below(14)) } else { h.pack.mods.clone() }
                 for s in h.suggestions { if s.taken && !mods.any({ m => m.id == s.id }) { mods.push(mod_of(s.id, "1.0.0")) } }
                 if rng.below(40) == 0 { game = "26.5" }
                 let _ = put_out(mut h, game, move mods)?
@@ -432,7 +502,7 @@ test "every friend ends at the owner's pack, with their own mods, and never by a
             }
             if p.g.linked && rng.below(3) > 0 { assert talk(mut h, mut p, mut rng, 700, now) }
             if rng.below(3) > 0 { work(mut p, now) }
-            assert only_by_clicks(p, now)
+            assert only_by_clicks(p, now) && p.fair
         }
     }
     h.turn(.Open)
