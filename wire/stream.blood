@@ -45,14 +45,27 @@ fn Stream.wants(s: Stream) -> Option<Span> {
     if s.next < to { .Some(Span { from: s.next, to }) } else { .None }
 }
 
+@inline fn Stream.has_data(s: Stream) -> bool {
+    if !(s.given_up is .No) { return false }
+    if !s.lost.spans.is_empty() { return true }
+    s.next < if s.limit < s.end { s.limit } else if s.finished { s.end + 1 } else { s.end }
+}
+
 fn Stream.heard(mut s: Stream, from: u64, to: u64) {
     if to <= s.out.base { return }
-    s.lost.cut(from, to)
-    s.acked.add(std.num.max(from, s.out.base), to)
-    if s.acked.spans[0].from == s.out.base {
-        s.out.base = s.acked.spans[0].to
-        s.acked.close_up(0, 1)
+    if !s.lost.spans.is_empty() { s.lost.cut(from, to) }
+    if from <= s.out.base {
+        s.out.base = to
+        if !s.acked.spans.is_empty() {
+            s.acked.cut(0, to)
+            if !s.acked.spans.is_empty() && s.acked.spans[0].from == s.out.base {
+                s.out.base = s.acked.spans[0].to
+                s.acked.close_up(0, 1)
+            }
+        }
+        return
     }
+    s.acked.add(from, to)
 }
 
 /// Goes again, but for what arrived in another packet.
@@ -87,16 +100,30 @@ fn Stream.arrive(mut s: Stream, at: u64, data: [u8], end: bool) -> Fate {
     .Taken
 }
 
-/// Moves up to `max` bytes to `out`.
-fn Stream.read(mut s: Stream, mut out: std.bytes.Bytes, max: u64) -> u64 {
-    let n = std.num.min(s.ready(), max)
-    s.in_.take(s.in_.base, n, mut out)
+fn Stream.arrive_held(mut s: Stream, at: u64, len: u64, end: bool) -> Fate {
+    if s.given_up is .ByUs { return .Taken }
+    let to = at + len
+    let last = s.last ?? to
+    if to > s.granted || to > last || (end && to < std.num.max(last, s.in_.base)) { return .Broken }
+    if end { s.last = .Some(to) }
+    s.got.spans.push(Span { from: at, to })
+    .Taken
+}
+
+fn Stream.consume(mut s: Stream, n: u64) {
     s.in_.base += n
     s.got.cut(0, s.in_.base)
     if s.last is .None && s.granted - s.in_.base < WINDOW / 2 {
         s.granted = s.in_.base + WINDOW
         s.word = GRANT
     }
+}
+
+/// Moves up to `max` bytes to `out`.
+fn Stream.read(mut s: Stream, mut out: std.bytes.Bytes, max: u64) -> u64 {
+    let n = std.num.min(s.ready(), max)
+    s.in_.take(s.in_.base, n, mut out)
+    s.consume(n)
     n
 }
 

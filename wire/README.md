@@ -47,7 +47,8 @@ All numbers are small end first.
 
 The side that dialled opens the even streams, the other the odd ones. Losses, waiting and speed follow RFC
 9002 with its NewReno. What differs: the first wait for an answer is shorter, doubling stops after three
-times, and the window stops doubling early when answers begin to take longer.
+times, and the window stops doubling early when answers begin to take longer. While nothing is missing, one
+acknowledgement answers up to eight packets, but none waits longer than 5 ms.
 
 ## Limits
 

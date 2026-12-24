@@ -11,6 +11,8 @@ const CWND_MAX: u64 = 4_194_304
 const LATER: u64 = 3
 /// How long an acknowledgement may wait for a packet to travel with.
 const ACK_WAIT: u64 = 5 * MS
+/// Packets in turn that one acknowledgement may wait for, while none is missing.
+const ACK_EVERY: u64 = 8
 /// What a timer may be late by, here and there.
 const SLACK: u64 = 8 * MS
 /// Doublings of the wait for an answer. More would leave a bad road few tries before `SILENCE`.
@@ -47,6 +49,10 @@ pub struct Pace {
     /// When the last packet that wants an answer went.
     asked: u64 = 0
     tries: u64 = 0
+    /// The time a byte takes at this window and delay, times 65,536, so that no packet needs a division.
+    rate: u64 = 0
+    rate_cwnd: u64 = 0
+    rate_srtt: u64 = 0
 }
 
 /// Whether one more packet fits the window.
@@ -67,11 +73,21 @@ fn Pace.took(mut p: Pace, s: Sent, held: u64, now: u64) {
     if p.cwnd < p.enough && p.srtt > p.best + std.num.max(p.best / 2, 10 * MS) { p.enough = p.cwnd }
 }
 
+@cold priv fn Pace.repace(mut p: Pace) {
+    p.rate_cwnd = p.cwnd
+    p.rate_srtt = p.srtt
+    p.rate = (p.srtt * 4 << 16) / (p.cwnd * 5)
+}
+
 fn Pace.went(mut p: Pace, size: u64, now: u64) {
     p.flying += size
     p.asked = now
     // A quarter faster than the window needs, so that pacing is never what holds it back.
-    p.next = std.num.max(p.next, now.saturating_sub(BURST)) + size * p.srtt * 4 / (p.cwnd * 5)
+    let gap = if p.srtt < (1u64 << 36) {
+        if p.cwnd != p.rate_cwnd || p.srtt != p.rate_srtt { p.repace() }
+        (size * p.rate) >> 16
+    } else { size * p.srtt * 4 / (p.cwnd * 5) }
+    p.next = std.num.max(p.next, now.saturating_sub(BURST)) + gap
 }
 
 fn Pace.arrived(mut p: Pace, s: Sent) {
@@ -92,8 +108,7 @@ fn Pace.lost(mut p: Pace, s: Sent, now: u64) {
 
 /// When to ask again if nothing is heard, or never.
 fn Pace.ask_at(p: Pace) -> u64 {
-    if p.flying == 0 { return std.u64.MAX }
-    p.asked + ((p.srtt + std.num.max(p.var * 4, MS) + ACK_WAIT + SLACK) << p.tries)
+    if p.flying == 0 { std.u64.MAX } else { p.asked + ((p.srtt + std.num.max(p.var * 4, MS) + ACK_WAIT + SLACK) << p.tries) }
 }
 
 /// The road changed, so all that was known of it is worthless.

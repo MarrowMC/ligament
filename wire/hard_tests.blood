@@ -394,3 +394,61 @@ test "a friend whose numbers leap, or only ever fall, is still answered" {
     }
     assert w.a.stands(w.now)
 }
+
+test "data nobody has read yet outlives whatever needs its place" {
+    let w = world(1, Weather {})
+    let id = w.a.open(false) ?? 99u16
+    let got = std.bytes.Bytes.new()
+    let _ = w.a.write(id, b"left alone")
+    let _ = hand_over(mut w.a, mut w.b, w.now, 0)
+    assert w.b.held_len > 0
+    // Half is read. Then nothing is said for so long that both ends give back their memory.
+    assert w.b.read(id, mut got, 5) == 5
+    for _ in 0..40 { let _ = step(mut w, w.now + 5_000 * MS) }
+    assert w.b.held_len == 0
+    // Two pieces at once, and an answer from the reader before the last one is read.
+    for part in [b" one", b" two", b" six"] {
+        let _ = w.a.write(id, part)
+        let _ = hand_over(mut w.a, mut w.b, w.now, 0)
+        w.now += 20 * MS
+    }
+    while w.b.read(id, mut got, 3) > 0 {}
+    // A reader who wakes so late that its first word is a heartbeat.
+    let _ = w.a.write(id, b" ten")
+    let _ = hand_over(mut w.a, mut w.b, w.now, 0)
+    w.now += HEARTBEAT + SILENCE / 4
+    assert w.b.held_len > 0
+    let _ = hand_over(mut w.b, mut w.a, w.now, 0)
+    while w.b.read(id, mut got, 3) > 0 {}
+    assert got.view_of() == b"left alone one two six ten"
+}
+
+test "nothing is read of a stream after it was given up" {
+    let w = world(1, Weather {})
+    let id = w.a.open(false) ?? 99u16
+    let _ = w.a.write(id, b"hello")
+    let _ = hand_over(mut w.a, mut w.b, w.now, 0)
+    assert w.b.held_len > 0
+    w.b.drop(id)
+    let got = std.bytes.Bytes.new()
+    assert w.b.read(id, mut got, 99) == 0 && got.is_empty()
+    let _ = hand_over(mut w.b, mut w.a, w.now, 0)
+    assert w.b.read(id, mut got, 99) == 0 && got.is_empty()
+}
+
+test "streams take turns, and files wait for the game" {
+    let w = world(1, Weather {})
+    let much = Vec.filled(60_000, 1u8)
+    let file = w.a.open(true) ?? 99u16
+    let ids: Vec<u16> = []
+    for _ in 0..3 { ids.push(w.a.open(false) ?? 99u16) }
+    let _ = w.a.write(file, much)
+    for id in ids { let _ = w.a.write(id, much) }
+    let road = std.bytes.Bytes.new()
+    for _ in 0..9 {
+        w.now += 20 * MS
+        assert w.a.send(mut road, w.now)
+    }
+    let sent = w.a.streams.map({ t => t.next })
+    assert sent[0] == 0 && sent[1] > 0 && sent[1] == sent[2] && sent[2] == sent[3]
+}
