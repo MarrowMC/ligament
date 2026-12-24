@@ -1,4 +1,4 @@
-/// Lets a friend into a Minecraft world by a link.
+/// Lets a friend into a Minecraft world by a link, and tells them which mods it is played with.
 namespace ligament
 
 const USAGE: str = "usage: ligament host --relay ADDRESS [--port N] [--open]
@@ -7,46 +7,65 @@ const USAGE: str = "usage: ligament host --relay ADDRESS [--port N] [--open]
   --relay ADDRESS  the relay both sides use, such as 192.0.2.1:443
   --port N         host: the port your world is open on. join: the port for your game (25565)
   --open           let everyone in who has the link, without asking you
+  --pack LIST      host: the mods you play with, as the README says, for your friends to follow
   --name NAME      what the host is told you are called
   --always-relay   never connect directly, so that nobody sees your internet address
   --keys FILE      where this device keeps its key (ligament.keys)"
 
-/// How often to look for an answer that was typed.
+/// How often to look for what was typed, and for Ctrl+C.
 const LOOK: u64 = 100 * reach.MS
+/// Times round for the goodbyes, of which each friend gets three.
+const GOODBYES: u64 = 4
 
 struct Asked {
     relay: Option<std.sys.SocketAddr> = .None
     port: u16 = 25_565u16
     name: str = "A friend"
     keys: str = "ligament.keys"
+    pack: str = ""
     link: Option<reach.Invite> = .None
     open: bool = false
     hidden: bool = false
 }
 
-pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Signals } {
     let hosts = std.sys.Env.arg(0) == .Some("host")
     let a = read_args() ?? Asked {}
     if a.relay is .None || (!hosts && a.link is .None) {
         say(USAGE)
         return 2
     }
-    let answers = std.sync.Channel.new<bool>(4)
+    // None or one.
+    let packs: Vec<together.Pack> = []
+    if hosts && a.pack != "" {
+        let (p, _) = sign(a.pack) ?? return 1
+        packs.push(move p)
+    }
+    // Before the second thread, or on Linux that one would be ended by it.
+    let stop = std.sys.Signals.open([.Int, .Term, .Hup]) ?? {
+        say("ligament: the system does not say when to stop")
+        return 1
+    }
+    let typed = std.sync.Channel.new<Typed>(4)
+    let code: u8 = 1
     provide { std.tasks.PoolTasks } {
         scope {
-            let reader = fork { if hosts && !a.open { read_answers(answers) } }
-            try { if hosts { host(a, answers)? } else { join(a)? } } catch {
+            let reader = fork { if !hosts || !a.open || a.pack != "" { read_typed(typed, if hosts { a.pack } else { "" }) } }
+            try { code = if hosts { host(a, packs, typed, stop)? } else { join(a, typed, stop)? } } catch {
                 std.sys.IoError { kind, path } => say("ligament: $path ${kind.message()}")
                 std.os.Errno { .. } => say("ligament: the system gives no random bytes")
             }
             // Whoever waits for something to be typed does not hold us up.
-            std.sys.Process.exit(1)
+            std.sys.Process.exit(code)
             std.tasks.Task.join_ok(move reader)
         }
     }
-    std.sync.Channel.release(move answers)
-    1
+    std.sync.Channel.release(move typed)
+    stop.close() ?? ()
+    code
 }
+
+priv fn is_over(stop: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } { (std.sys.Signals.try_recv(stop) ?? .None) is .Some(_) }
 
 priv fn port_of(text: str) -> Option<u16> {
     let n = std.num.parse_u64(text) ?? 0
@@ -71,6 +90,7 @@ priv fn read_args() -> Option<Asked> needs { std.sys.Env, std.sys.Stdio } {
         else if flag == "--port" { a.port = port_of(value) ?? return .None }
         else if flag == "--name" { a.name = value }
         else if flag == "--keys" { a.keys = value }
+        else if flag == "--pack" { a.pack = value }
         else { return .None }
     }
     .Some(move a)
@@ -85,20 +105,79 @@ priv fn say_who_sees_what(a: Asked) needs { std.sys.Stdio } {
     })
 }
 
-priv fn seed() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } { reach.load_32(std.sys.Random.bytes(32)?, 0) }
+fn seed() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } { reach.load_32(std.sys.Random.bytes(32)?, 0) }
 
-priv fn host(a: Asked, answers: std.sync.Channel<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
-    let relay = a.relay ?? return
+/// Something that was typed. Reading and signing the list is done where it was, as the game must not wait for a disk.
+enum Typed {
+    /// A line, by how it begins, as a small letter.
+    Letter(u8)
+    /// They want their friends to have this pack.
+    Put(together.Pack)
+}
+
+/// Signs the list, and gives the pack and whether it is a new one. If there is none, the owner was told why.
+priv fn sign(list: str) -> Option<(together.Pack, bool)> needs { std.sys.Random, std.sys.Stdio, std.sys.Fs } {
+    let why = try {
+        let s = Signer.open(list)?
+        let new = s.next()?
+        return .Some(((s.last ?? return .None).clone(), new))
+    } catch {
+        NoPack { why } => why
+        std.sys.IoError { kind, path } => "$path ${kind.message()}"
+        std.os.Errno { .. } => "the system gives no random bytes"
+    }
+    say("There is no pack to put out: $why.")
+    .None
+}
+
+/// Tells the friends of a pack that the owner put out.
+priv fn Owner.put_out(mut o: Owner, move p: together.Pack) needs { std.sys.Stdio } {
+    let c = change_to(o.host.pack, p)
+    let name = "${called_pack(p)}, with ${some_mods(p)}"
+    if !o.host.publish(p, c) { return say("Nothing was put out: it does not follow from the pack before it.") }
+    say("Put out $name.${if o.host.world is .Coming { " Your friends are told that your world starts again. Type o and Enter once it is open." } else { "" }}")
+}
+
+priv fn called_pack(p: together.Pack) -> str { "\"${p.name}\", revision ${p.revision}, for Minecraft ${p.game}" }
+
+priv fn some_mods(p: together.Pack) -> str { if p.mods.len() == 1 { "1 mod" } else { "${p.mods.len()} mods" } }
+
+/// Runs until they press Ctrl+C.
+priv fn host(a: Asked, packs: Vec<together.Pack>, typed: std.sync.Channel<Typed>, stop: std.sys.SignalWatcher) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Signals } fails { std.sys.IoError, std.os.Errno } {
+    let relay = a.relay ?? return 2
+    let owners: Vec<Owner> = []
+    for p in packs {
+        say("Your friends follow ${called_pack(p)}, with ${some_mods(p)}. Have your world open with exactly those.\nWhen you change ${a.pack}, start your world with the new mods, and then type p and Enter to tell your friends.")
+        let host = together.Host { pack: p.clone() }
+        // They gave the port of a world that is open.
+        host.turn(.Open)
+        owners.push(Owner.new(move host))
+    }
     let keys = Keys.open(a.keys)?
     let live = reach.Live.open(relay, reach.Tunnel.to_game(a.port))?
-    let h = reach.Host.new(keys.key, seed()?, reach.Config { relay, hidden: a.hidden, near: live.near(relay) })
+    let h = reach.Host.new(keys.key, seed()?, reach.Config { relay, hidden: a.hidden, near: live.near(relay), talks: a.pack != "" })
     h.door.devices = std.mem.take(mut keys.devices)
     say_who_sees_what(a)
     let asked: Option<[u8; 32]> = .None
-    while true {
+    while !is_over(stop) {
         let wall = std.sys.Clock.wall().ns.to_u64() / reach.SECOND
         live.hear { from, bytes, now => h.receive(from, bytes, now, wall) }
         live.pump(mut h.node)
+        let key: u8 = 0
+        let new: Option<together.Pack> = .None
+        match typed.try_recv() {
+            .Ok(.Letter(b)) => key = b
+            .Ok(.Put(p)) => new = .Some(move p)
+            .Err(_) => ()
+        }
+        for o in mut owners {
+            if new.take() is .Some(p) { o.put_out(p) }
+            if key == 'o' && !(o.host.world is .Open) {
+                o.host.turn(.Open)
+                say("Your friends are told that your world is open.")
+            }
+            o.turn(mut h.node)
+        }
         live.say { mut out, now => h.send(mut out, now) }
         for e in std.mem.take(mut h.node.events) {
             if e is .Ready { say_link(h.invite(reach.Terms { one_use: false, ask_first: !a.open }), a.open) }
@@ -108,10 +187,12 @@ priv fn host(a: Asked, answers: std.sync.Channel<bool>) needs { std.sys.Net, std
             }
             say_event(e)
         }
-        h.ask(mut asked, answers, live.now)
-        let due = h.due(live.now)
-        live.wait(if asked is .Some(_) { std.num.min(due, live.now + LOOK) } else { due })?
+        h.ask(mut asked, key, live.now)
+        live.wait(std.num.min(h.due(live.now), live.now + LOOK))?
     }
+    h.node.leave()
+    for _ in 0..GOODBYES { live.say { mut out, now => h.send(mut out, now) } }
+    0
 }
 
 priv fn say_link(i: reach.Invite, open: bool) needs { std.sys.Stdio } {
@@ -120,15 +201,14 @@ priv fn say_link(i: reach.Invite, open: bool) needs { std.sys.Stdio } {
 }
 
 /// Puts whoever knocks to the owner, one after the other, and passes the answer on.
-priv fn reach.Host.ask(mut h: reach.Host, mut asked: Option<[u8; 32]>, answers: std.sync.Channel<bool>, now: u64) needs { std.sys.Stdio } {
-    let answer: Option<bool> = match answers.try_recv() { .Ok(yes) => .Some(yes), .Err(_) => .None }
+priv fn reach.Host.ask(mut h: reach.Host, mut asked: Option<[u8; 32]>, key: u8, now: u64) needs { std.sys.Stdio } {
     let first = h.door.waits()
     if asked is .Some(who) {
         if first is .None || h.door.knocks[first ?? 0].who != who {
             say("They are no longer waiting.")
             asked = .None
-        } else if answer is .Some(yes) {
-            h.decide(who, yes, now)
+        } else if key == 'y' || key == 'n' {
+            h.decide(who, key == 'y', now)
             asked = .None
         }
     } else if first is .Some(i) {
@@ -138,34 +218,88 @@ priv fn reach.Host.ask(mut h: reach.Host, mut asked: Option<[u8; 32]>, answers: 
     }
 }
 
-/// Reads lines until there are no more, and passes on each yes and no.
-priv fn read_answers(to: std.sync.Channel<bool>) needs { std.sys.Stdio } {
+/// Reads lines until there are no more, and passes on what they mean.
+priv fn read_typed(to: std.sync.Channel<Typed>, list: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Random } {
     let line = std.bytes.Bytes.new()
     while (std.sys.Stdio.read_in(mut line) ?? 0) > 0 {
-        if line.byte(0) == 'y' || line.byte(0) == 'Y' { let _ = to.try_send(true) }
-        if line.byte(0) == 'n' || line.byte(0) == 'N' { let _ = to.try_send(false) }
+        let first = line.byte(0)
+        if list != "" && (first | 32u8) == 'p' {
+            if sign(list) is .Some(got) {
+                let (p, new) = got
+                // It is written down as put out, so it has to get there.
+                if new { let _ = to.send(.Put(move p)) } else { say("The list says what it said before. Nothing was put out.") }
+            }
+        } else if std.text.is_ascii_alnum(first) {
+            let _ = to.try_send(.Letter(first | 32u8))
+        }
         line.clear()
     }
 }
 
-priv fn join(a: Asked) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
-    let (relay, link) = (a.relay ?? return, a.link ?? return)
+/// The next that was typed, or 0.
+priv fn letter(typed: std.sync.Channel<Typed>) -> u8 { match typed.try_recv() { .Ok(.Letter(b)) => b, _ => 0u8 } }
+
+/// What was last shown of the pack, to see when something is different.
+@derive(Copy, Eq) priv struct Shown { stage: together.Stage = .Meeting, world: together.World = .Closed, hash: [u8; 32] = [0; 32], linked: bool = false }
+
+/// What a launcher would show now, and what only a launcher can do about it.
+fn Follower.words(f: Follower, now: u64) -> str {
+    let .Some(it) = f.guest.follow else { return "The host shares no pack here, so have the same mods as they do." }
+    let stage = f.guest.stage(now)
+    let named = "$stage".replace("Stage.", "")
+    let c = it.change(together.Mine {}, unchecked(it.seen))
+    if !f.is_linked() { return "The host does not share ${called_pack(it.seen)}, any more." }
+    match stage {
+        .Offer | .Behind => "\nThe host plays ${called_pack(it.seen)}.\nStage:  $named\nButton: ${f.guest.button(c, false, { id => id.clone() }) ?? "none"}\nLine:   ${c.line({ id => id.clone() })}\nNobody has asked the registry yet, so what these mods may do and how much there is to download is not known here.\nType y and Enter to press the button."
+        .Get => "\nStage:  $named\nYou said yes to ${called_pack(it.seen)}. This is where a launcher fetches ${some_mods(it.seen)}, checks what came and starts the game. This program does not: nothing on your computer has changed."
+        _ => "\nStage:  $named"
+    }
+}
+
+/// Runs until it is over, or until they press Ctrl+C.
+priv fn join(a: Asked, typed: std.sync.Channel<Typed>, stop: std.sys.SignalWatcher) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Signals } fails { std.sys.IoError, std.os.Errno } {
+    let (relay, link) = (a.relay ?? return 2, a.link ?? return 2)
     let keys = Keys.open(a.keys)?
     let live = reach.Live.open(relay, reach.Tunnel.for_game(a.port)?)?
     let config = reach.Config { relay, hidden: a.hidden, near: live.near(relay) }
-    let g = reach.Guest.new(keys.key, seed()?, link, a.name, std.sys.Clock.wall().ns.to_u64(), move config) ?? return say(why(.BadInvite))
+    let g = reach.Guest.new(keys.key, seed()?, link, a.name, std.sys.Clock.wall().ns.to_u64(), move config) ?? {
+        say(why(.BadInvite))
+        return 1
+    }
     say_who_sees_what(a)
     say("Asking to be let in ...")
+    let f = Follower.new(together.Guest.new(a.name, .None))
+    let (shown, words) = (Shown {}, "")
     while g.node.over is .None {
+        if is_over(stop) {
+            g.node.leave()
+            for _ in 0..GOODBYES { live.say { mut out, now => g.send(mut out, now) } }
+            return 0
+        }
         live.hear { from, bytes, now => g.receive(from, bytes, now) }
         live.pump(mut g.node)
+        f.turn(mut g.node, live.now)
+        // A yes is to what they were shown, which is not always the newest.
+        let key = letter(typed)
+        if key == 'y' && f.change() is .Some(c) {
+            if c.hash == shown.hash { let _ = f.guest.press(c, live.now) }
+        }
+        let seen: [u8; 32] = if f.guest.follow is .Some(it) { it.seen.hash } else { [0; 32] }
+        let is = Shown { stage: f.guest.stage(live.now), world: f.guest.world, hash: seen, linked: f.is_linked() }
+        if is != shown && (is.stage != .Meeting || !is.linked) {
+            let new = f.words(live.now)
+            if new != words { say(new) }
+            words = move new
+        }
+        shown = is
         live.say { mut out, now => g.send(mut out, now) }
         for e in std.mem.take(mut g.node.events) {
             if e is .Joined { .. } { say("You are in. In Minecraft, choose Multiplayer, then Direct Connection, and type:\n\n  localhost:${live.tunnel.port}\n") } else { say_event(e) }
         }
-        live.wait(g.due(live.now))?
+        live.wait(std.num.min(g.due(live.now), live.now + LOOK))?
     }
     if g.node.over is .Some(w) { say(why(w)) }
+    1
 }
 
 priv fn say_event(e: reach.Event) needs { std.sys.Stdio } {

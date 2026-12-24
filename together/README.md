@@ -77,6 +77,8 @@ On a press, first copy the worlds if `needs_backup` says so, and add `outside` t
 when the player closes the game or drops out, `lost` when the stream ends and `meet` when there is a new one. To leave,
 throw the `Follow` away, after `to_own` if they want to keep a copy.
 
+[`ligament`](../ligament) carries the talk over a session of `reach`, and calls `meet` and `lost`.
+
 For the owner, `Pack.next` makes the revision, `Follow { seen: next, have: .Some(h.pack) }.change(..)` says what it means,
 and `publish` puts it out once they pressed and the game starts with it or has swapped it in. `take` only marks a
 suggestion: the launcher adds the mod to the owner's pack, with whatever else it needs.

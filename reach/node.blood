@@ -171,6 +171,9 @@ priv fn Node.part(mut n: Node, now: u64) {
     }
 }
 
+/// Says goodbye to everyone, with what `send` hands out next, so that nobody waits for us.
+pub fn Node.leave(mut n: Node) { for p in mut n.peers { p.session.leave() } }
+
 priv fn Node.due(n: Node, now: u64) -> u64 {
     if !n.letters.is_empty() || n.over is .Some(_) { return now }
     let at = n.place.next

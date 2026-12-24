@@ -313,3 +313,22 @@ test "on a bad road, with people who come and go, everyone ends at the owner's p
     for i in 0..3 { assert w.stage(i) is .Play && w.is_ready(i) }
     assert w.owner.friends.len() == 3
 }
+test "what is shown says the stage, the button and the line, and that nothing was installed" {
+    let w = world(7, true)?
+    let i = w.join("Sam", false)?
+    assert w.sams[i].follower.words(w.now).contains("shares no pack")
+    w.run(1_000)
+    let offer = w.sams[i].follower.words(w.now)
+    for part in ["\"Alex's pack\", revision 1, for Minecraft 26.4.1", "Stage:  Offer\n", "Button: Join: adds mod-0 and 2 more\n", "Line:   adds mod-0, mod-1 and mod-2\n", "Nobody has asked the registry"] { assert offer.contains(part) }
+    let c = w.sams[i].follower.change() ?? fail together.Refused {}
+    assert w.sams[i].follower.guest.press(c, w.now)
+    let after = w.sams[i].follower.words(w.now)
+    assert after.contains("a launcher fetches 3 mods") && after.contains("nothing on your computer has changed")
+    // A new revision takes the yes back, and is offered.
+    assert w.publish(mods(4))?
+    w.run(1_000)
+    assert w.sams[i].follower.words(w.now).contains("revision 2") && w.stage(i) is .Offer
+    w.sams[i].guest.node.peers[0].end_talk()
+    w.run(1_000)
+    assert w.sams[i].follower.words(w.now).contains("does not share")
+}
