@@ -1,9 +1,9 @@
 /// What goes out, and when.
 namespace wire
 
-const PLAIN_MAX: u64 = DATAGRAM - HEAD - TAG
+priv const PLAIN_MAX: u64 = DATAGRAM - HEAD - TAG
 
-@cold fn grow_scratch(mut b: std.bytes.Bytes) { b.resize(PLAIN_MAX, 0u8) }
+@cold priv fn grow_scratch(mut b: std.bytes.Bytes) { b.resize(PLAIN_MAX, 0u8) }
 
 /// Adds the next datagram to `out`, or says there is none for now. Call it until there is none, after
 /// anything arrived or was written, and again at `due`.

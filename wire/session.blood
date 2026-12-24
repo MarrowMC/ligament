@@ -15,69 +15,69 @@ pub const SILENCE: u64 = 30_000 * MS
 /// Something is sent at least this often, or a home router forgets the way back.
 pub const HEARTBEAT: u64 = 15_000 * MS
 
-const PADDING: u8 = 0u8
-const ACK: u8 = 1u8
-const DATA: u8 = 2u8
-const DATA_END: u8 = 3u8
-const GRANT: u8 = 4u8
-const DROP: u8 = 5u8
-const PING: u8 = 6u8
-const BYE: u8 = 7u8
+priv const PADDING: u8 = 0u8
+priv const ACK: u8 = 1u8
+priv const DATA: u8 = 2u8
+priv const DATA_END: u8 = 3u8
+priv const GRANT: u8 = 4u8
+priv const DROP: u8 = 5u8
+priv const PING: u8 = 6u8
+priv const BYE: u8 = 7u8
 
-const DATA_HEAD: u64 = 13
-const ACK_SPANS: u64 = 16
+priv const DATA_HEAD: u64 = 13
+priv const ACK_SPANS: u64 = 16
 /// Runs of arrived packets remembered. Anything older than the oldest is refused.
-const SEEN_MAX: u64 = 64
+priv const SEEN_MAX: u64 = 64
 /// No place in a stream reaches this, so adding a length to one cannot overflow.
-const PLACE_MAX: u64 = 4_611_686_018_427_387_904
+priv const PLACE_MAX: u64 = 4_611_686_018_427_387_904
 /// Stream numbers end here.
-const ID_MAX: u16 = 65_534
+priv const ID_MAX: u16 = 65_534
 /// Packets remembered until their fate is known. The oldest is lost if there are more.
-const FLIGHT_MAX: u64 = 8_192
-const FLIGHT_MIN: u64 = 16
+priv const FLIGHT_MAX: u64 = 8_192
+priv const FLIGHT_MIN: u64 = 16
 /// Nobody answers a goodbye, so it is said more than once.
-const BYES: u64 = 3
+priv const BYES: u64 = 3
 
 pub struct Session {
-    keys: Keys
+    priv keys: Keys
     /// Their number for this session.
-    theirs: u32
-    streams: Vec<Stream> = []
+    priv theirs: u32
+    priv streams: Vec<Stream> = []
     /// The next stream we open, and the next we expect of them. One is even, the other odd.
-    mine: u16
-    expected: u16
-    turn: u64 = 0
+    priv mine: u16
+    priv expected: u16
+    priv turn: u64 = 0
 
     // Packets sent: `flight` is a ring by number over `first..count`.
-    count: u64 = 0
-    first: u64 = 0
-    flight: Vec<Sent> = []
+    priv count: u64 = 0
+    priv first: u64 = 0
+    priv flight: Vec<Sent> = []
     /// The latest they have, plus one.
-    known: u64 = 0
-    pace: Pace = Pace {}
-    lost_at: u64 = std.u64.MAX
+    priv known: u64 = 0
+    priv pace: Pace = Pace {}
+    priv lost_at: u64 = std.u64.MAX
     /// Packets that may go whatever the window says, to find out if anyone is there.
-    probes: u64 = 0
+    priv probes: u64 = 0
 
     // Packets that arrived.
-    seen: Runs = Runs {}
-    floor: u64 = 0
-    newest_at: u64
-    owed: u64 = 0
-    owe_at: u64 = std.u64.MAX
+    priv seen: Runs = Runs {}
+    priv floor: u64 = 0
+    priv newest_at: u64
+    priv owed: u64 = 0
+    priv owe_at: u64 = std.u64.MAX
 
-    heard_at: u64
-    said_at: u64
-    leaving: bool = false
+    priv heard_at: u64
+    priv said_at: u64
+    priv leaving: bool = false
     /// Goodbyes still to say. After the last, theirs or ours, it is over.
-    byes: u64 = BYES
+    priv byes: u64 = BYES
     /// Frames before they are sealed or after they are opened.
-    scratch: std.bytes.Bytes
+    priv scratch: std.bytes.Bytes
     /// The newest data, if it is all its owner has to read: it stays in `scratch`, at `held_off`, and is
     /// only copied to its stream when `scratch` is needed before they come for it.
-    held_id: u16 = 0
-    held_off: u16 = 0
-    held_len: u16 = 0
+    priv held_id: u16 = 0
+    priv held_off: u16 = 0
+    priv held_len: u16 = 0
 }
 
 /// `theirs` is the number the other side gave this session in the handshake.
@@ -86,7 +86,8 @@ pub fn Session.new(move keys: Keys, theirs: u32, dialled: bool, now: u64) -> Ses
     Session { keys: move keys, theirs, mine, expected, newest_at: now, heard_at: now, said_at: now, scratch: std.bytes.Bytes.new() }
 }
 
-@inline fn Session.find(s: Session, id: u16) -> Option<u64> {
+/// The index of stream `id`, if it is open.
+@inline pub fn Session.find(s: Session, id: u16) -> Option<u64> {
     for i in 0..s.streams.len() { if s.streams[i].id == id { return .Some(i) } }
     .None
 }
@@ -174,7 +175,7 @@ pub fn Session.delay(s: Session) -> u64 { s.pace.srtt }
 pub fn Session.moved(mut s: Session, now: u64) { s.pace.forget(now) }
 
 /// Copies what is held to its stream, for `scratch` is needed.
-@cold fn Session.flush_held(mut s: Session) {
+@cold pub fn Session.flush_held(mut s: Session) {
     let len = s.held_len.to_u64()
     s.held_len = 0
     if s.find(s.held_id) is .Some(i) {
@@ -187,17 +188,19 @@ pub fn Session.moved(mut s: Session, now: u64) { s.pace.forget(now) }
     }
 }
 
-@cold fn Session.remove(mut s: Session, i: u64) {
+/// Removes the stream at index `i`.
+@cold pub fn Session.remove(mut s: Session, i: u64) {
     let _ = s.streams.remove(i) ?? return
 }
 
-@cold fn Session.over(mut s: Session) {
+/// Ends the session and wipes its keys.
+@cold pub fn Session.over(mut s: Session) {
     s.byes = 0
     s.keys.wipe()
 }
 
 /// Gives back the memory that only a busy stretch needed, once no packet is on its way.
-@cold fn Session.rest(mut s: Session) {
+@cold pub fn Session.rest(mut s: Session) {
     s.flight = []
     s.scratch = std.bytes.Bytes.new()
     for t in mut s.streams {

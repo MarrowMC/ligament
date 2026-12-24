@@ -2,31 +2,31 @@
 /// the road is pretend. It loses, delays and reorders, and does the same again for the same seed.
 namespace ligament
 
-priv struct Parcel { at: u64, from: std.sys.SocketAddr, to: std.sys.SocketAddr, bytes: std.bytes.Bytes }
+priv struct Parcel { priv at: u64, priv from: std.sys.SocketAddr, priv to: std.sys.SocketAddr, priv bytes: std.bytes.Bytes }
 
 /// A friend's program, and whether it is running and heard.
-priv struct Sam { key: [u8; 32], guest: reach.Guest, follower: Follower, home: std.sys.SocketAddr, hidden: bool }
+priv struct Sam { priv key: [u8; 32], priv guest: reach.Guest, priv follower: Follower, priv home: std.sys.SocketAddr, priv hidden: bool }
 
 priv struct World {
-    relay: relay.Relay
-    host: reach.Host
-    owner: Owner
-    link: reach.Invite
-    sams: Vec<Sam> = []
-    parcels: Vec<Parcel> = []
-    rng: std.rand.Rng
-    now: u64 = 5_000_000_000
-    loss: u64 = 0
-    jitter: u64 = 0
+    priv relay: relay.Relay
+    priv host: reach.Host
+    priv owner: Owner
+    priv link: reach.Invite
+    priv sams: Vec<Sam> = []
+    priv parcels: Vec<Parcel> = []
+    priv rng: std.rand.Rng
+    priv now: u64 = 5_000_000_000
+    priv loss: u64 = 0
+    priv jitter: u64 = 0
     /// Nothing arrives at all.
-    dead: bool = false
-    direct: u64 = 0
+    priv dead: bool = false
+    priv direct: u64 = 0
     /// The game's streams the host has met, and what they brought.
-    games: Vec<u16> = []
-    knocks: u64 = 0
+    priv games: Vec<u16> = []
+    priv knocks: u64 = 0
 }
 
-const OWNERS: [u8; 32] = [7; 32]
+priv const OWNERS: [u8; 32] = [7; 32]
 
 priv fn at(ip: u32, port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), port) }
 priv fn relays() -> std.sys.SocketAddr { at(0x09090909, 443u16) }

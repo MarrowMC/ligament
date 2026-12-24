@@ -1,7 +1,7 @@
 /// Lets a friend into a Minecraft world by a link, and tells them which mods it is played with.
 namespace ligament
 
-const USAGE: str = "usage: ligament host --relay ADDRESS [--port N] [--open]
+priv const USAGE: str = "usage: ligament host --relay ADDRESS [--port N] [--open]
        ligament join LINK --relay ADDRESS [--port N] [--name NAME]
 
   --relay ADDRESS  the relay both sides use, such as 192.0.2.1:443
@@ -13,19 +13,19 @@ const USAGE: str = "usage: ligament host --relay ADDRESS [--port N] [--open]
   --keys FILE      where this device keeps its key (ligament.keys)"
 
 /// How often to look for what was typed, and for Ctrl+C.
-const LOOK: u64 = 100 * reach.MS
+priv const LOOK: u64 = 100 * reach.MS
 /// Times round for the goodbyes, of which each friend gets three.
-const GOODBYES: u64 = 4
+priv const GOODBYES: u64 = 4
 
-struct Asked {
-    relay: Option<std.sys.SocketAddr> = .None
-    port: u16 = 25_565u16
-    name: str = "A friend"
-    keys: str = "ligament.keys"
-    pack: str = ""
-    link: Option<reach.Invite> = .None
-    open: bool = false
-    hidden: bool = false
+priv struct Asked {
+    priv relay: Option<std.sys.SocketAddr> = .None
+    priv port: u16 = 25_565u16
+    priv name: str = "A friend"
+    priv keys: str = "ligament.keys"
+    priv pack: str = ""
+    priv link: Option<reach.Invite> = .None
+    priv open: bool = false
+    priv hidden: bool = false
 }
 
 pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Signals } {
@@ -105,10 +105,10 @@ priv fn say_who_sees_what(a: Asked) needs { std.sys.Stdio } {
     })
 }
 
-fn seed() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } { reach.load_32(std.sys.Random.bytes(32)?, 0) }
+priv fn seed() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } { reach.load_32(std.sys.Random.bytes(32)?, 0) }
 
 /// Something that was typed. Reading and signing the list is done where it was, as the game must not wait for a disk.
-enum Typed {
+priv enum Typed {
     /// A line, by how it begins, as a small letter.
     Letter(u8)
     /// They want their friends to have this pack.
@@ -240,10 +240,10 @@ priv fn read_typed(to: std.sync.Channel<Typed>, list: str) needs { std.sys.Stdio
 priv fn letter(typed: std.sync.Channel<Typed>) -> u8 { match typed.try_recv() { .Ok(.Letter(b)) => b, _ => 0u8 } }
 
 /// What was last shown of the pack, to see when something is different.
-@derive(Copy, Eq) priv struct Shown { stage: together.Stage = .Meeting, world: together.World = .Closed, hash: [u8; 32] = [0; 32], linked: bool = false }
+@derive(Copy, Eq) priv struct Shown { priv stage: together.Stage = .Meeting, priv world: together.World = .Closed, priv hash: [u8; 32] = [0; 32], priv linked: bool = false }
 
 /// What a launcher would show now, and what only a launcher can do about it.
-fn Follower.words(f: Follower, now: u64) -> str {
+pub fn Follower.words(f: Follower, now: u64) -> str {
     let .Some(it) = f.guest.follow else { return "The host shares no pack here, so have the same mods as they do." }
     let stage = f.guest.stage(now)
     let named = "$stage".replace("Stage.", "")

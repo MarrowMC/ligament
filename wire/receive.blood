@@ -1,7 +1,8 @@
 /// What arrives.
 namespace wire
 
-@derive(Copy) enum Fate {
+/// What became of an incoming frame.
+@derive(Copy) pub enum Fate {
     Taken
     /// There is no room for it now. It counts as lost on the road, so they send it again.
     Later
@@ -10,7 +11,7 @@ namespace wire
 }
 
 /// Reads numbers off the front of a packet, and stops once anything was wrong.
-@derive(Copy) priv struct Reader { at: u64 = 0, fate: Fate = Fate.Taken }
+@derive(Copy) priv struct Reader { priv at: u64 = 0, priv fate: Fate = Fate.Taken }
 
 /// Takes in one datagram, head and all. False if it is not theirs, was seen before, was changed or
 /// has no room, and then it counts as never arrived. True means whoever sent it holds the key.
@@ -163,7 +164,7 @@ priv fn Session.arrived(mut s: Session, number: u64) {
 }
 
 /// Finds what is lost, and lets go of what is settled.
-fn Session.sweep(mut s: Session, now: u64) {
+pub fn Session.sweep(mut s: Session, now: u64) {
     s.settle()
     s.lost_at = std.u64.MAX
     if s.first >= s.known { return }
@@ -179,19 +180,21 @@ fn Session.sweep(mut s: Session, now: u64) {
     s.settle()
 }
 
-@cold fn Session.lose(mut s: Session, number: u64, now: u64) {
+/// Marks packet `number` as lost and queues its contents again.
+@cold pub fn Session.lose(mut s: Session, number: u64, now: u64) {
     let i = number & (s.flight.len() - 1)
     s.flight[i].live = false
     s.pace.lost(s.flight[i], now)
     s.again(s.flight[i])
 }
 
-fn Session.settle(mut s: Session) {
+/// Advances past settled packets at the front of `flight`.
+pub fn Session.settle(mut s: Session) {
     while s.first < s.count && !s.flight[s.first & (s.flight.len() - 1)].live { s.first += 1 }
 }
 
 /// Everything that was in a packet has to go again.
-@cold fn Session.again(mut s: Session, p: Sent) {
+@cold pub fn Session.again(mut s: Session, p: Sent) {
     if p.to > p.from && s.find(p.stream) is .Some(k) { s.streams[k].missed(p.from, p.to) }
     // A `DROP` that waits is the higher of the two, and says more than a `GRANT`.
     if p.word != PADDING && s.find(p.about) is .Some(k) { s.streams[k].word = std.num.max(s.streams[k].word, p.word) }

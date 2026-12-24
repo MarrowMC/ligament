@@ -5,10 +5,10 @@ namespace wire
 /// `from` is in it, `to` is not.
 @derive(Copy, Eq, Show) pub struct Span { pub from: u64, pub to: u64 }
 
-pub struct Runs { spans: Vec<Span> = [] }
+pub struct Runs { priv spans: Vec<Span> = [] }
 
 /// Where the first span that reaches `n` is, or would be.
-fn Runs.at(r: Runs, n: u64) -> u64 {
+pub fn Runs.at(r: Runs, n: u64) -> u64 {
     let (low, high): (u64, u64) = (0, r.spans.len())
     while low < high {
         let half = (low + high) / 2
@@ -18,7 +18,7 @@ fn Runs.at(r: Runs, n: u64) -> u64 {
 }
 
 /// One past the highest number in it.
-fn Runs.top(r: Runs) -> u64 { if r.spans.is_empty() { 0 } else { r.spans[r.spans.len() - 1].to } }
+pub fn Runs.top(r: Runs) -> u64 { if r.spans.is_empty() { 0 } else { r.spans[r.spans.len() - 1].to } }
 
 pub fn Runs.add(mut r: Runs, from: u64, to: u64) {
     if from >= to { return }
@@ -81,7 +81,7 @@ pub fn Runs.has(r: Runs, n: u64) -> bool {
 }
 
 /// Drops the spans `at..end` and moves the rest down.
-fn Runs.close_up(mut r: Runs, at: u64, end: u64) {
+pub fn Runs.close_up(mut r: Runs, at: u64, end: u64) {
     if at == end { return }
     let rest = r.spans.len() - end
     r.spans.copy_within(at, end, rest)

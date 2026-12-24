@@ -3,20 +3,20 @@
 namespace reach
 
 /// Datagrams taken in, or sent, before the other gets its turn.
-const BATCH: u64 = 64
-const UDP: u64 = 0
+priv const BATCH: u64 = 64
+priv const UDP: u64 = 0
 /// Windows ends a wait for sockets up to 16 ms late, and a sleep half a ms late.
-const COARSE: u64 = 16 * MS
-const NAP: u64 = MS / 4
+priv const COARSE: u64 = 16 * MS
+priv const NAP: u64 = MS / 4
 
 pub struct Live {
-    udp: i32
-    poll: std.sys.Poller
+    priv udp: i32
+    priv poll: std.sys.Poller
     /// What the last wait showed.
-    ready: Vec<std.sys.PollEvent>
+    priv ready: Vec<std.sys.PollEvent>
     pub tunnel: Tunnel
-    heard: std.bytes.Bytes
-    said: std.bytes.Bytes
+    priv heard: std.bytes.Bytes
+    priv said: std.bytes.Bytes
     pub now: u64
 }
 
@@ -112,14 +112,14 @@ priv fn got(n: Result<u64, std.sys.IoError>) -> Got {
     }
 }
 
-fn receive(fd: i32, mut into: std.bytes.Bytes, max: u64) -> Got needs { std.sys.Net } {
+priv fn receive(fd: i32, mut into: std.bytes.Bytes, max: u64) -> Got needs { std.sys.Net } {
     let f = std.os.from_raw(fd)
     let n = got(try std.sys.Net.recv_upto(f, mut into, max))
     let _ = std.os.into_raw(move f)
     n
 }
 
-fn give(fd: i32, from: std.bytes.Bytes, at: u64) -> Got needs { std.sys.Net } {
+priv fn give(fd: i32, from: std.bytes.Bytes, at: u64) -> Got needs { std.sys.Net } {
     let f = std.os.from_raw(fd)
     let n = got(try std.sys.Net.send_from(f, from, at))
     let _ = std.os.into_raw(move f)

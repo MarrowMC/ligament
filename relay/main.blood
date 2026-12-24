@@ -2,9 +2,9 @@
 namespace relay
 
 /// Datagrams taken in before the clock is looked at again.
-const BATCH: u64 = 64
+priv const BATCH: u64 = 64
 
-const USAGE: str = "usage: relay [--port N] [--rate KB] [--no-carry]
+priv const USAGE: str = "usage: relay [--port N] [--rate KB] [--no-carry]
 
   --port N     the UDP port to listen on (443)
   --rate KB    what each link may carry in a second (2000)
@@ -37,7 +37,7 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Ra
 }
 
 /// Runs until the socket fails for good.
-fn run(at: std.sys.SocketAddr, config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+priv fn run(at: std.sys.SocketAddr, config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
     let relay = Relay.new(config, reach.load_32(std.sys.Random.bytes(32)?, 0))
     let fd = std.sys.bind_udp(at)?
     defer std.sys.Net.close_quiet(move fd)
@@ -55,7 +55,7 @@ fn run(at: std.sys.SocketAddr, config: Config) needs { std.sys.Net, std.sys.Poll
 }
 
 /// Takes in what has arrived and answers it or sends it on. True if there may be more.
-fn Relay.serve(mut r: Relay, fd: std.os.Fd, now: u64, mut heard: std.bytes.Bytes, mut said: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+pub fn Relay.serve(mut r: Relay, fd: std.os.Fd, now: u64, mut heard: std.bytes.Bytes, mut said: std.bytes.Bytes) -> bool needs { std.sys.Net } {
     r.sweep(now)
     for _ in 0..BATCH {
         heard.clear()

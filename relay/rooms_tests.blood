@@ -1,6 +1,6 @@
 namespace relay
 
-priv struct Desk { relay: Relay, out: std.bytes.Bytes, now: u64 = 5_000_000_000 }
+priv struct Desk { priv relay: Relay, priv out: std.bytes.Bytes, priv now: u64 = 5_000_000_000 }
 
 priv fn desk() -> Desk { Desk { relay: Relay.new(Config {}, [9; 32]), out: std.bytes.Bytes.new() } }
 
@@ -36,7 +36,7 @@ priv fn Desk.link(mut d: Desk, from: std.sys.SocketAddr, host: [u8; 32]) -> u32 
     if d.out.len() == reach.GIVEN_LEN { std.bytes.load_u32_le(d.out, 36) } else { 0 }
 }
 
-const HOST: [u8; 32] = [1; 32]
+priv const HOST: [u8; 32] = [1; 32]
 
 priv fn carry(link: u32, len: u64) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()

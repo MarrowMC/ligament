@@ -6,43 +6,43 @@
 /// read when the game took what came before, which is what lets the other side send more.
 namespace reach
 
-const LISTENER: u64 = 1
-const CHUNK: u64 = 16_384
+priv const LISTENER: u64 = 1
+priv const CHUNK: u64 = 16_384
 /// Chunks for one connection before the next has its turn.
-const CHUNKS: u64 = 16
+priv const CHUNKS: u64 = 16
 
 /// One of the game's connections and its stream.
-priv struct Pipe {
-    fd: i32
-    token: u64
-    peer: u32
-    id: u16
-    connecting: bool = false
+pub struct Pipe {
+    priv fd: i32
+    priv token: u64
+    priv peer: u32
+    priv id: u16
+    pub connecting: bool = false
     /// Whether the socket has something, or room, as far as we know.
-    can_read: bool = true
-    can_write: bool = true
+    priv can_read: bool = true
+    priv can_write: bool = true
     /// The game said all it will, and the friend's did.
-    read_all: bool = false
-    gave_all: bool = false
+    priv read_all: bool = false
+    priv gave_all: bool = false
     /// On its way to the game, from `at` on.
-    out: std.bytes.Bytes
-    at: u64 = 0
+    priv out: std.bytes.Bytes
+    priv at: u64 = 0
     /// What the poller looks for: 1 to read, 2 to write.
-    watched: u64 = 0
+    priv watched: u64 = 0
 }
 
 pub struct Tunnel {
     /// Where the opened world is, for a host.
-    game: Option<std.sys.SocketAddr> = .None
+    priv game: Option<std.sys.SocketAddr> = .None
     /// Where the game can connect, for a guest.
-    listener: Option<i32> = .None
+    priv listener: Option<i32> = .None
     pub port: u16 = 0
-    pipes: Vec<Pipe> = []
-    token: u64 = 2
-    piece: std.bytes.Bytes
-    ids: Vec<u16> = []
+    pub pipes: Vec<Pipe> = []
+    priv token: u64 = 2
+    priv piece: std.bytes.Bytes
+    priv ids: Vec<u16> = []
     /// Someone's turn ended before they were done.
-    more: bool = false
+    priv more: bool = false
 }
 
 /// For a host: friends come out at a world that was opened on this port.

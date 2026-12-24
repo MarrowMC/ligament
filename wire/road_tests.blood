@@ -2,29 +2,29 @@
 /// as it is told to be, and does the same again for the same seed. Time is a number that is moved on.
 namespace wire
 
-priv struct Parcel { at: u64, bytes: std.bytes.Bytes }
+priv struct Parcel { priv at: u64, priv bytes: std.bytes.Bytes }
 
 @derive(Copy) priv struct Weather {
     /// Out of 1,000.
-    loss: u64 = 0
-    twice: u64 = 0
-    delay: u64 = 20_000_000
-    jitter: u64 = 0
+    priv loss: u64 = 0
+    priv twice: u64 = 0
+    priv delay: u64 = 20_000_000
+    priv jitter: u64 = 0
     /// Bytes a second, and how many wait before more are thrown away. 0 is as wide as can be.
-    width: u64 = 0
-    queue: u64 = 0
+    priv width: u64 = 0
+    priv queue: u64 = 0
 }
 
-priv struct Way { parcels: Vec<Parcel> = [], free: u64 = 0, sent: u64 = 0, carried: u64 = 0 }
+priv struct Way { priv parcels: Vec<Parcel> = [], priv free: u64 = 0, priv sent: u64 = 0, priv carried: u64 = 0 }
 
 priv struct World {
-    a: Session
-    b: Session
-    there: Way
-    back: Way
-    weather: Weather
-    rng: std.rand.Rng
-    now: u64
+    priv a: Session
+    priv b: Session
+    priv there: Way
+    priv back: Way
+    priv weather: Weather
+    priv rng: std.rand.Rng
+    priv now: u64
 }
 
 priv fn world(seed: u64, move weather: Weather) -> World {

@@ -17,8 +17,8 @@ namespace together
 pub const MODS: u64 = 1_023
 /// The longest name, id or version, in bytes.
 pub const TEXT: u64 = 64
-const MARK: [u8; 3] = b"MP\x01"
-const SIGNATURE: u64 = 64
+priv const MARK: [u8; 3] = b"MP\x01"
+priv const SIGNATURE: u64 = 64
 /// The largest pack those allow.
 pub const PACK_MAX: u64 = 93 + 2 * (1 + TEXT) + MODS * (2 * (1 + TEXT) + 33) + SIGNATURE
 
@@ -42,7 +42,7 @@ pub fn Mod.new(id: str, version: str, side: str, layers: Vec<Layer>) -> Mod {
 }
 
 /// The very same source. The registry may still correct a side after a version is out.
-fn Mod.matches(m: Mod, o: Mod) -> bool { m.version == o.version && m.sum == o.sum }
+pub fn Mod.matches(m: Mod, o: Mod) -> bool { m.version == o.version && m.sum == o.sum }
 
 pub struct Pack {
     /// The key its owner signs with, which is not the one they are met by.
@@ -74,13 +74,13 @@ pub fn Pack.next(p: Pack, key: [u8; 32], name: str, game: str, move mods: Vec<Mo
 }
 
 /// Whether Marrow's check at the door comes out the same for both. It counts the mods for both sides.
-fn Pack.meets(p: Pack, q: Pack) -> bool {
+pub fn Pack.meets(p: Pack, q: Pack) -> bool {
     let (mine, theirs) = ([m.clone() for m in p.mods if m.side is .Both], [m.clone() for m in q.mods if m.side is .Both])
     p.game == q.game && mine == theirs
 }
 
 /// Whether the game is made of the same things with either.
-fn Pack.plays_like(p: Pack, q: Pack) -> bool { p.game == q.game && p.mods == q.mods }
+pub fn Pack.plays_like(p: Pack, q: Pack) -> bool { p.game == q.game && p.mods == q.mods }
 
 pub fn Pack.find(p: Pack, id: str) -> Option<u64> { (try p.mods.view_of().binary_search_by({ m => m.id.cmp(id) })).ok() }
 
@@ -143,13 +143,13 @@ pub fn Pack.read(signed: [u8]) -> Pack fails { Refused } {
 }
 
 /// One that is too long is marked so, and then nobody reads it.
-fn push_text(mut out: std.bytes.Bytes, text: str) {
+priv fn push_text(mut out: std.bytes.Bytes, text: str) {
     out.push_byte(std.num.min(text.len(), 255).to_u8())
     out.push_str(text)
 }
 
 /// A text without control characters.
-fn take_text(mut r: std.bytes.Reader) -> str fails { Refused } {
+priv fn take_text(mut r: std.bytes.Reader) -> str fails { Refused } {
     let len = r.u8() ?? fail Refused {}
     if len > TEXT { fail Refused {} }
     let bytes = r.take(len.to_u64()) ?? fail Refused {}
@@ -161,12 +161,12 @@ priv fn take_side(mut r: std.bytes.Reader) -> Side fails { Refused } {
     match r.u8() { .Some(0) => .Both, .Some(1) => .Client, .Some(2) => .Server, _ => fail Refused {} }
 }
 
-fn fill(mut r: std.bytes.Reader, mut out: [u8]) fails { Refused } {
+priv fn fill(mut r: std.bytes.Reader, mut out: [u8]) fails { Refused } {
     let _ = std.slice.copy_bytes(mut out, r.take(out.len()) ?? fail Refused {})
 }
 
 /// What an id or a version is made of. The store holds them to more before one becomes a file.
-fn is_plain(text: str) -> bool {
+priv fn is_plain(text: str) -> bool {
     for i in 0..text.len() {
         let b = text.byte(i)
         if !std.text.is_ascii_alnum(b) && b != '-' && b != '.' && b != '+' { return false }

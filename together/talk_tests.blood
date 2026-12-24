@@ -2,22 +2,22 @@
 /// is cut into pieces of any size, and everything happens again for the same seed.
 namespace together
 
-const NOW: u64 = 1_000 * SECOND
+priv const NOW: u64 = 1_000 * SECOND
 
 /// A friend and their launcher.
 priv struct Player {
-    g: Guest
-    line: Line
-    mine: Mine = Mine {}
+    priv g: Guest
+    priv line: Line
+    priv mine: Mine = Mine {}
     /// What the game was last started with, and how often it was.
-    game: Vec<Mod> = []
-    starts: u64 = 0
+    priv game: Vec<Mod> = []
+    priv starts: u64 = 0
     /// How often mods were swapped into it, and whether that was always possible.
-    swaps: u64 = 0
-    fair: bool = true
-    presses: u64 = 0
+    priv swaps: u64 = 0
+    priv fair: bool = true
+    priv presses: u64 = 0
     /// Packs they said yes to.
-    yes: Vec<Pack> = []
+    priv yes: Vec<Pack> = []
 }
 
 /// Another name is another key here, unless a test says otherwise.

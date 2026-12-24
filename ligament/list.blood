@@ -11,13 +11,14 @@
 namespace ligament
 
 /// Why there is no pack, for the owner to read.
-struct NoPack { why: str }
+pub struct NoPack { priv why: str }
 
-struct Signer { list: str, key: [u8; 32], last: Option<together.Pack> = .None }
+/// Reads, signs and keeps the revisions of a pack list.
+pub struct Signer { priv list: str, priv key: [u8; 32], priv last: Option<together.Pack> = .None }
 
-priv struct List { name: str = "", game: str = "", mods: Vec<together.Mod> = [] }
+priv struct List { priv name: str = "", priv game: str = "", priv mods: Vec<together.Mod> = [] }
 
-priv struct Entry { id: str, version: str, side: str, layers: Vec<together.Layer> = [] }
+priv struct Entry { priv id: str, priv version: str, priv side: str, priv layers: Vec<together.Layer> = [] }
 
 /// What the registry adds for each system later does not count, so a mod needs one that does.
 priv fn Entry.done(e: Entry) -> together.Mod fails { NoPack } {
@@ -56,7 +57,7 @@ priv fn List.read(text: str) -> List fails { NoPack } {
 }
 
 /// What was signed before, or a new key.
-fn Signer.open(list: str) -> Signer needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, NoPack } {
+pub fn Signer.open(list: str) -> Signer needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, NoPack } {
     let kept = "$list.signed"
     if !std.sys.Fs.exists(kept)? { return Signer { list: list.clone(), key: seed()? } }
     let b = std.sys.Fs.read_regular_bounded(kept, 32 + together.PACK_MAX)?
@@ -69,7 +70,7 @@ fn Signer.open(list: str) -> Signer needs { std.sys.Fs, std.sys.Random } fails {
 }
 
 /// Signs the list as it is now, and keeps that. False if it still says what it said.
-fn Signer.next(mut s: Signer) -> bool needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, NoPack } {
+pub fn Signer.next(mut s: Signer) -> bool needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, NoPack } {
     let text = std.bytes.to_str(std.sys.Fs.read_regular_bounded(s.list, 1 << 20)?) ?? fail NoPack { why: "${s.list} is not a text file" }
     let p = s.sign(List.read(text)?, reach.load_16(seed()?, 0))? ?? return false
     let out = s.key.to_vec()
@@ -88,8 +89,8 @@ priv fn Signer.sign(s: Signer, move l: List, id: [u8; 16]) -> Option<together.Pa
     .Some(move next)
 }
 
-const SUM: str = "3818a1996bd5db5663357cbc68305fdb6b26af0777bbd29a9f78238d2f1995db"
-const LIST: str = "# Alex\n\nname Alex's  pack\ngame 26.4.1\nmod jei 1.0.0 both\nlayer code $SUM 12\nlayer clot-linux-x86_64 $SUM 13\nmod bloodstream 0.0.1 client\nlayer code $SUM 66371\n"
+priv const SUM: str = "3818a1996bd5db5663357cbc68305fdb6b26af0777bbd29a9f78238d2f1995db"
+priv const LIST: str = "# Alex\n\nname Alex's  pack\ngame 26.4.1\nmod jei 1.0.0 both\nlayer code $SUM 12\nlayer clot-linux-x86_64 $SUM 13\nmod bloodstream 0.0.1 client\nlayer code $SUM 66371\n"
 
 test "a list is what the registry says of each mod, and a line that is wrong is named" {
     let l = List.read(LIST)?

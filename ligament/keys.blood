@@ -3,9 +3,10 @@
 ///     key 32 | for each device: its key 32 | our secret 32 | its last knock 8 | shut out 1
 namespace ligament
 
-const DEVICE: u64 = 73
+priv const DEVICE: u64 = 73
 
-struct Keys { key: [u8; 32], devices: Vec<reach.Device> = [] }
+/// This device's key and the devices it remembers.
+pub struct Keys { priv key: [u8; 32], priv devices: Vec<reach.Device> = [] }
 
 priv fn Keys.pack(k: Keys) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
@@ -31,7 +32,7 @@ priv fn Keys.unpack(b: [u8]) -> Option<Keys> {
 }
 
 /// Reads the file, or makes one with a new key.
-fn Keys.open(path: str) -> Keys needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+pub fn Keys.open(path: str) -> Keys needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
     if std.sys.Fs.exists(path)? {
         return Keys.unpack(std.sys.Fs.read_regular_bounded(path, 1 << 20)?) ?? fail std.sys.io(.Invalid, path)
     }
@@ -41,7 +42,8 @@ fn Keys.open(path: str) -> Keys needs { std.sys.Fs, std.sys.Random, std.sys.Stdi
     move k
 }
 
-fn Keys.save(k: Keys, path: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(path, [b for b in k.pack().view_of()])? }
+/// Writes this device's key and known devices to `path`.
+pub fn Keys.save(k: Keys, path: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(path, [b for b in k.pack().view_of()])? }
 
 test "what is kept comes back, and a file that is not ours is refused" {
     let k = Keys { key: [1; 32], devices: [reach.Device { who: [2; 32], secret: [3; 32], last: 4, blocked: true }] }

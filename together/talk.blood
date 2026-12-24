@@ -16,17 +16,17 @@
 /// revisions as one.
 namespace together
 
-const HELLO: u8 = 1u8
-const HAVE: u8 = 2u8
-const ASK: u8 = 3u8
-const PACK: u8 = 4u8
-const WORLD: u8 = 5u8
-const ANSWER: u8 = 6u8
+priv const HELLO: u8 = 1u8
+priv const HAVE: u8 = 2u8
+priv const ASK: u8 = 3u8
+priv const PACK: u8 = 4u8
+priv const WORLD: u8 = 5u8
+priv const ANSWER: u8 = 6u8
 
-const HEAD: u64 = 5
+priv const HEAD: u64 = 5
 /// The longest message, which is a full pack.
 pub const LONGEST: u64 = HEAD + PACK_MAX
-const FORMAT: u8 = 1u8
+priv const FORMAT: u8 = 1u8
 /// Suggestions of one friend that wait for an answer.
 pub const ASKS: u64 = 8
 
@@ -46,21 +46,22 @@ pub struct Wish {
     pub version: str
     pub answer: Answer = .Waiting
     /// The other side has been told how it stands.
-    told: bool = false
+    priv told: bool = false
 }
 
 /// Whether the pack already does what was wished.
-fn Pack.grants(p: Pack, id: str, version: str) -> bool {
+pub fn Pack.grants(p: Pack, id: str, version: str) -> bool {
     if p.find(id) is .Some(i) { !(rank(p.mods[i].version, version) is .Less) } else { false }
 }
 
 /// Bytes that have arrived, until they are whole messages.
-pub struct Inbox { bytes: std.bytes.Bytes, at: u64 = 0 }
+pub struct Inbox { priv bytes: std.bytes.Bytes, priv at: u64 = 0 }
 
-fn Inbox.new() -> Inbox { Inbox { bytes: std.bytes.Bytes.new() } }
+/// An empty inbox.
+pub fn Inbox.new() -> Inbox { Inbox { bytes: std.bytes.Bytes.new() } }
 
 /// The next whole message, its kind first. A length is believed only as far as its kind can go.
-fn Inbox.message(mut i: Inbox) -> Option<(u8, Vec<u8>)> fails { Refused } {
+pub fn Inbox.message(mut i: Inbox) -> Option<(u8, Vec<u8>)> fails { Refused } {
     let r = std.bytes.Reader.new(i.bytes.view_of()[i.at..])
     let kind = r.u8() ?? 0u8
     let len = (r.u32_le() ?? 0u32).to_u64()

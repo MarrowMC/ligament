@@ -15,10 +15,10 @@ namespace reach
     pub until: u32 = 0
 }
 
-const LINK: str = "https://marrowmc.com/join#"
-const VERSION: u8 = 1u8
-const INVITE: u64 = 70
-const WRITTEN: u64 = 94
+priv const LINK: str = "https://marrowmc.com/join#"
+priv const VERSION: u8 = 1u8
+priv const INVITE: u64 = 70
+priv const WRITTEN: u64 = 94
 
 pub fn Invite.is_over(i: Invite, wall: u64) -> bool { i.terms.until != 0 && wall >= i.terms.until }
 

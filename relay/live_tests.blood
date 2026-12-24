@@ -1,7 +1,7 @@
 /// A game and its server on real sockets of this machine, with a host, a guest and a relay between them.
 namespace relay
 
-priv struct Table { relay: Relay, host: reach.Host, guest: reach.Guest, at_host: reach.Live, at_guest: reach.Live, a: std.bytes.Bytes, b: std.bytes.Bytes }
+priv struct Table { priv relay: Relay, priv host: reach.Host, priv guest: reach.Guest, priv at_host: reach.Live, priv at_guest: reach.Live, priv a: std.bytes.Bytes, priv b: std.bytes.Bytes }
 
 /// One turn for each of the three.
 priv fn Table.turn(mut t: Table, fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {

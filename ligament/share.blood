@@ -7,12 +7,12 @@
 namespace ligament
 
 /// The talk with one friend, for as long as this session of theirs lasts.
-pub struct Sharing { peer: u32, pub line: together.Line }
+pub struct Sharing { priv peer: u32, pub line: together.Line }
 
 pub struct Owner {
     pub host: together.Host
     pub friends: Vec<Sharing> = []
-    piece: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv piece: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 pub fn Owner.new(move host: together.Host) -> Owner { Owner { host: move host } }
@@ -41,8 +41,8 @@ pub fn Owner.turn(mut o: Owner, mut n: reach.Node) {
 pub struct Follower {
     pub guest: together.Guest
     /// Our number for the session whose talk this is.
-    with: Option<u32> = .None
-    piece: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv with: Option<u32> = .None
+    priv piece: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 pub fn Follower.new(move guest: together.Guest) -> Follower { Follower { guest: move guest } }
@@ -76,13 +76,13 @@ pub fn Follower.turn(mut f: Follower, mut n: reach.Node, now: u64) {
 
 /// The change that is offered now, for a program that knows nothing of the mods but what the host says.
 /// A launcher asks the registry instead and calls `Follow.change` with what it found.
-fn Follower.change(f: Follower) -> Option<together.Change> {
+pub fn Follower.change(f: Follower) -> Option<together.Change> {
     let .Some(it) = f.guest.follow else { return .None }
     .Some(it.change(together.Mine {}, unchecked(it.seen)))
 }
 
 /// What an owner's own next pack changes, as far as can be known here.
-fn change_to(now: together.Pack, next: together.Pack) -> together.Change {
+priv fn change_to(now: together.Pack, next: together.Pack) -> together.Change {
     together.Follow { seen: next.clone(), have: .Some(now.clone()) }.change(together.Mine {}, unchecked(next))
 }
 

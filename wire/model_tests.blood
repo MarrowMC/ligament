@@ -3,9 +3,9 @@
 namespace wire
 
 /// One way through a stream.
-@derive(Copy) priv struct Pipe { wrote: u64 = 0, read: u64 = 0 }
+@derive(Copy) priv struct Pipe { priv wrote: u64 = 0, priv read: u64 = 0 }
 
-@derive(Copy) priv struct Line { id: u16, there: Pipe = Pipe {}, back: Pipe = Pipe {}, dropped: bool = false }
+@derive(Copy) priv struct Line { priv id: u16, priv there: Pipe = Pipe {}, priv back: Pipe = Pipe {}, priv dropped: bool = false }
 
 priv fn byte_at(id: u16, at: u64) -> u8 { pattern(at + id.to_u64() * 977) }
 

@@ -4,7 +4,7 @@ namespace together
 /// Suggestions kept for the owner, from everybody together.
 pub const WISHES: u64 = 64
 /// Names kept with a suggestion.
-const NAMES: u64 = 8
+priv const NAMES: u64 = 8
 
 /// A friend, by the key they were let in with. The name is only what they call themselves, and two may
 /// use the same.
@@ -26,7 +26,7 @@ pub struct Host {
     pub world: World = .Closed
     pub suggestions: Vec<Suggestion> = []
     /// Counts the times the world opened.
-    opened: u64 = 0
+    pub opened: u64 = 0
 }
 
 /// Tells everybody how the world is. `.Coming` is for when the game starts or starts again.
@@ -91,13 +91,13 @@ priv fn Host.answer(h: Host, w: Wish) -> Answer {
 pub struct Line {
     /// Who they are, and what they call themselves once they have said it.
     pub friend: Friend
-    inbox: Inbox = Inbox.new()
-    greeted: bool = false
-    knows: [u8; 32] = [0; 32]
-    has: [u8; 32] = [0; 32]
-    world: Option<World> = .None
-    opened: u64 = 0
-    wishes: Vec<Wish> = []
+    priv inbox: Inbox = Inbox.new()
+    priv greeted: bool = false
+    priv knows: [u8; 32] = [0; 32]
+    priv has: [u8; 32] = [0; 32]
+    priv world: Option<World> = .None
+    priv opened: u64 = 0
+    priv wishes: Vec<Wish> = []
 }
 
 /// `who` is the key that whoever connected them found them to have.

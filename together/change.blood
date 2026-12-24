@@ -162,8 +162,8 @@ pub fn Change.line(c: Change, name: str -> str) -> str {
     std.text.join(said, "; ")
 }
 
-const LETS: str = "lets "
-const MORE: str = " do more"
+priv const LETS: str = "lets "
+priv const MORE: str = " do more"
 
 /// Gravest first.
 priv fn Change.parts(c: Change) -> [(str, view Vec<str>, str); 6] {
@@ -194,7 +194,7 @@ priv fn size(bytes: u64) -> str {
 }
 
 /// Which of two versions is the later one, the way semantic versioning orders them.
-fn rank(a: str, b: str) -> Ordering {
+priv fn rank(a: str, b: str) -> Ordering {
     let (x, early) = halves(a)
     let (y, late) = halves(b)
     let core = rank_parts(x, y)

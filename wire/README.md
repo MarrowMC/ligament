@@ -10,7 +10,9 @@ top of it. Do not trust it with anything that would hurt to lose.
 to send and when to come back:
 
 ```blood
-while s.send(mut out, now) { /* one datagram: send it, then clear `out` */ }
+while s.send(mut out, now) {
+    // one datagram: send it, then clear `out`
+}
 let wake = s.due(now)       // nothing to do before this, if nothing arrives and nothing is written
 s.receive(datagram, now)    // true means whoever sent it holds the key
 s.stands(now)               // once false, it stays false

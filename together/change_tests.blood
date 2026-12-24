@@ -1,10 +1,10 @@
 namespace together
 
 /// What the registry says when the owner told the truth.
-fn facts_of(p: Pack) -> Vec<Fact> { [Fact { mod: m.clone(), reaches_out: false, left: 0, live: is_live(m) } for m in p.mods] }
+priv fn facts_of(p: Pack) -> Vec<Fact> { [Fact { mod: m.clone(), reaches_out: false, left: 0, live: is_live(m) } for m in p.mods] }
 
 /// These have no blocks, items or entities.
-fn is_live(m: Mod) -> bool { m.id.starts_with("wish-") || m.id.starts_with("zoom") }
+priv fn is_live(m: Mod) -> bool { m.id.starts_with("wish-") || m.id.starts_with("zoom") }
 
 priv fn change(from: Pack, to: Pack, mine: Mine, facts: Vec<Fact>) -> Change { Follow { seen: to.clone(), have: .Some(from.clone()) }.change(mine, facts) }
 

@@ -1,9 +1,9 @@
 namespace together
 
 /// Ids as long as real ones are.
-const NAMES_OF: [str; 12] = ["mekanism", "refinedstorage", "applied-energistics-2", "jei", "create", "farmers-delight", "sophisticated-backpacks", "botania", "ender-io", "waystones", "immersive-engineering", "journeymap"]
+priv const NAMES_OF: [str; 12] = ["mekanism", "refinedstorage", "applied-energistics-2", "jei", "create", "farmers-delight", "sophisticated-backpacks", "botania", "ender-io", "waystones", "immersive-engineering", "journeymap"]
 
-const SIDES: [Side; 3] = [.Both, .Client, .Server]
+priv const SIDES: [Side; 3] = [.Both, .Client, .Server]
 
 priv fn key_of(n: u8) -> [u8; 32] { [n; 32] }
 

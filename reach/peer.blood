@@ -7,37 +7,38 @@
 ///     5, 0 0 0 | their number 4 | counter 8 | sealed: what 1 | mark 8 | four addresses of the sender 72 | tag 16
 namespace reach
 
-const PROBE: u8 = 5u8
-const PROBE_HEAD: u64 = 16
-const HAVE: u64 = 4
-const BODY: u64 = 9 + HAVE * ADDRESS
-const PROBE_LEN: u64 = PROBE_HEAD + BODY + wire.TAG
-const ASKS: u8 = 0u8
-const ECHOES: u8 = 1u8
+priv const PROBE: u8 = 5u8
+priv const PROBE_HEAD: u64 = 16
+priv const HAVE: u64 = 4
+priv const BODY: u64 = 9 + HAVE * ADDRESS
+priv const PROBE_LEN: u64 = PROBE_HEAD + BODY + wire.TAG
+priv const ASKS: u8 = 0u8
+priv const ECHOES: u8 = 1u8
 
 /// Ways to one friend, the relay's included.
-const WAYS: u64 = 9
+priv const WAYS: u64 = 9
 /// How often the direct way in use has to answer, and when it counts as dead.
-const BEAT: u64 = SECOND
-const DEAD: u64 = 3 * SECOND
-const TRY_FIRST: u64 = 100 * MS
-const TRY_MOST: u64 = 5 * SECOND
+priv const BEAT: u64 = SECOND
+priv const DEAD: u64 = 3 * SECOND
+priv const TRY_FIRST: u64 = 100 * MS
+priv const TRY_MOST: u64 = 5 * SECOND
 /// How long to look for a direct way when the relay carries nothing.
-const LOOK: u64 = 10 * SECOND
+priv const LOOK: u64 = 10 * SECOND
 /// How long a guest that was let in may take to say something.
-const ARRIVE: u64 = 10 * SECOND
+priv const ARRIVE: u64 = 10 * SECOND
 
-priv struct Path {
-    way: Way
+/// One way to a friend and when it was last probed or proven.
+pub struct Path {
+    priv way: Way
     /// Comes back in the echo. Only who hears at the other end of this way can know it.
-    mark: u64
-    born: u64
-    next: u64
-    tries: u64 = 0
-    asked: u64 = 0
+    priv mark: u64
+    priv born: u64
+    priv next: u64
+    priv tries: u64 = 0
+    priv asked: u64 = 0
     /// When the last echo came, or 0.
-    proved: u64 = 0
-    heard: u64 = 0
+    priv proved: u64 = 0
+    priv heard: u64 = 0
 }
 
 pub struct Peer {
@@ -46,40 +47,41 @@ pub struct Peer {
     pub session: wire.Session
     /// Our number for the session, which their packets carry, and theirs.
     pub number: u32
-    theirs: u32
-    seal_key: [u8; 32]
-    open_key: [u8; 32]
-    count: u64 = 0
+    pub theirs: u32
+    priv seal_key: [u8; 32]
+    priv open_key: [u8; 32]
+    priv count: u64 = 0
     /// One past the highest probe that arrived, and which of the 64 before it did.
-    newest: u64 = 0
-    seen: u64 = 0
-    paths: Vec<Path> = []
+    priv newest: u64 = 0
+    priv seen: u64 = 0
+    pub paths: Vec<Path> = []
     /// The way in use.
-    on: u64 = 0
-    dice: Dice
+    priv on: u64 = 0
+    priv dice: Dice
     /// New ways cost one each, or a friend could have us send to as many strangers as they name.
-    tries: Bucket = Bucket { left: 16, at: 0 }
+    priv tries: Bucket = Bucket { left: 16, at: 0 }
     /// We are the guest and they are the host.
-    dialled: bool
+    priv dialled: bool
     /// Something of theirs arrived, so they have the keys and the answer was not to a recording.
     pub arrived: bool
-    born: u64
-    heard: u64
+    priv born: u64
+    priv heard: u64
     /// Since when the relay is the only way.
-    lone: u64
+    priv lone: u64
     /// The next stream of theirs that was not met yet, and those that were but have not said what they
     /// are for.
-    fresh: u16 = 0
-    unsaid: Vec<u16> = []
+    priv fresh: u16 = 0
+    pub unsaid: Vec<u16> = []
     /// The talk, and whether there ever was one.
-    talk: Option<u16> = .None
-    talked: bool = false
+    priv talk: Option<u16> = .None
+    priv talked: bool = false
     /// The knock that began it and its answer, for when the answer is lost.
-    knock: [u8; 16] = [0; 16]
-    answer: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv knock: [u8; 16] = [0; 16]
+    priv answer: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
-fn Peer.new(who: [u8; 32], move name: str, move keys: wire.Keys, number: u32, theirs: u32, dialled: bool, way: Way, seed: [u8; 32], now: u64) -> Peer {
+/// Starts tracking a friend over their first way, the relay.
+pub fn Peer.new(who: [u8; 32], move name: str, move keys: wire.Keys, number: u32, theirs: u32, dialled: bool, way: Way, seed: [u8; 32], now: u64) -> Peer {
     let (seal_key, open_key) = (derive(keys.send, b"ligament probe"), derive(keys.recv, b"ligament probe"))
     let p = Peer {
         who, name: move name, number, theirs, seal_key, open_key, dice: Dice.new(seed)
@@ -103,7 +105,7 @@ priv fn Peer.meet(mut p: Peer, way: Way, now: u64) {
 }
 
 /// The relay's way is another link now, or our addresses changed and they should hear of it.
-fn Peer.renew(mut p: Peer, way: Way, now: u64) {
+pub fn Peer.renew(mut p: Peer, way: Way, now: u64) {
     p.paths[0].way = way
     p.paths[0].next = now
     p.paths[0].tries = 0
@@ -129,7 +131,7 @@ priv fn Peer.is_wanted(p: Peer, i: u64) -> bool {
 }
 
 /// Adds the next datagram for them to `out`, and says which way it goes.
-fn Peer.send(mut p: Peer, mine: Vec<std.sys.SocketAddr>, carries: bool, mut out: std.bytes.Bytes, now: u64) -> Option<Way> {
+pub fn Peer.send(mut p: Peer, mine: Vec<std.sys.SocketAddr>, carries: bool, mut out: std.bytes.Bytes, now: u64) -> Option<Way> {
     if !p.arrived { return .None }
     if p.on > 0 && now >= p.paths[p.on].proved + DEAD { p.go(0, now) }
     for i in 0..p.paths.len() {
@@ -152,7 +154,8 @@ fn Peer.send(mut p: Peer, mine: Vec<std.sys.SocketAddr>, carries: bool, mut out:
     .None
 }
 
-fn Peer.due(p: Peer, carries: bool, now: u64) -> u64 {
+/// When this friend next needs `send` called.
+pub fn Peer.due(p: Peer, carries: bool, now: u64) -> u64 {
     if !p.arrived { return p.born + ARRIVE }
     let at = p.heard + wire.SILENCE
     for i in 0..p.paths.len() { if p.is_wanted(i) { at = std.num.min(at, p.paths[i].next) } }
@@ -161,7 +164,7 @@ fn Peer.due(p: Peer, carries: bool, now: u64) -> u64 {
 }
 
 /// Why it is over with them, if it is.
-fn Peer.over(p: Peer, carries: bool, now: u64) -> Option<Why> {
+pub fn Peer.over(p: Peer, carries: bool, now: u64) -> Option<Why> {
     if !p.arrived { return if now >= p.born + ARRIVE { .Some(.NoAnswer) } else { .None } }
     if p.on == 0 && !carries && now >= p.lone + LOOK { return .Some(.NoWay) }
     if p.session.stands(now) { return .None }
@@ -191,7 +194,7 @@ priv fn Peer.probe(mut p: Peer, what: u8, mark: u64, mine: Vec<std.sys.SocketAdd
 }
 
 /// Takes in a packet that says it is theirs. `out` then holds the answer for the same way, if there is one.
-fn Peer.hear(mut p: Peer, way: Way, packet: [u8], mine: Vec<std.sys.SocketAddr>, near: bool, mut out: std.bytes.Bytes, now: u64) {
+pub fn Peer.hear(mut p: Peer, way: Way, packet: [u8], mine: Vec<std.sys.SocketAddr>, near: bool, mut out: std.bytes.Bytes, now: u64) {
     if packet[0] == wire.KIND {
         if p.session.receive(packet, now) {
             p.heard = now

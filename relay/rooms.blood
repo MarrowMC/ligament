@@ -7,19 +7,19 @@ namespace relay
 
 /// Rooms at once, links into one, and rooms and links together for one address. Seven friends can
 /// play, and one more link lets a friend whose address changed in before the old one is forgotten.
-const ROOMS: u64 = 16_384
-const LINKS: u64 = 8
-const EACH: u64 = 64
-const SOURCES: u64 = 65_536
+priv const ROOMS: u64 = 16_384
+priv const LINKS: u64 = 8
+priv const EACH: u64 = 64
+priv const SOURCES: u64 = 65_536
 /// Without a word for this long, a room or a link is gone. Both speak every 15 seconds.
-const QUIET: u64 = 50 * reach.SECOND
-const SWEEP: u64 = 5 * reach.SECOND
+priv const QUIET: u64 = 50 * reach.SECOND
+priv const SWEEP: u64 = 5 * reach.SECOND
 /// New rooms and links an address may ask for in a second, and at once. A new room costs a DH.
-const TRIES: u64 = 2
-const TRIES_MOST: u64 = 32
+priv const TRIES: u64 = 2
+priv const TRIES_MOST: u64 = 32
 /// What a link may carry when the relay carries nothing: enough for two friends to find each other.
-const WHISPER: u64 = 2_048
-const WHISPER_MOST: u64 = 16_384
+priv const WHISPER: u64 = 2_048
+priv const WHISPER_MOST: u64 = 16_384
 
 @derive(Copy) pub struct Config {
     /// Whether the game may go through here.
@@ -28,27 +28,27 @@ const WHISPER_MOST: u64 = 16_384
     pub rate: u64 = 2_000_000
 }
 
-@derive(Copy) priv struct Link { guest: std.sys.SocketAddr, at: u64, bucket: reach.Bucket }
+@derive(Copy) priv struct Link { priv guest: std.sys.SocketAddr, priv at: u64, priv bucket: reach.Bucket }
 
-priv struct Room { name: Name, host: std.sys.SocketAddr, key: [u8; 32], at: u64, links: Vec<Link> }
+priv struct Room { priv name: Name, priv host: std.sys.SocketAddr, priv key: [u8; 32], priv at: u64, priv links: Vec<Link> }
 
-@derive(Copy, Eq) priv struct Name { id: [u8; 16] }
+@derive(Copy, Eq) priv struct Name { priv id: [u8; 16] }
 impl std.SipHash for Name { fn sip_hash(x: Self, key: std.crypto.SipKey) -> u64 { key.hash13(x.id) } }
 
 /// What one address holds, and how fast it may ask for more.
-@derive(Copy) priv struct Source { held: u64, tries: reach.Bucket }
+@derive(Copy) priv struct Source { priv held: u64, priv tries: reach.Bucket }
 
 pub struct Relay {
-    config: Config
-    secret: [u8; 32]
-    public: [u8; 32]
-    cookies: [u8; 32]
+    priv config: Config
+    priv secret: [u8; 32]
+    priv public: [u8; 32]
+    priv cookies: [u8; 32]
     /// A link's number is its room's place here plus one, times 8, plus its place in the room.
-    rooms: Vec<Room> = []
-    empty: Vec<u64> = []
-    names: std.SecureMap<Name, u64>
-    sources: std.SecureMap<u64, Source>
-    sweep_at: u64 = 0
+    priv rooms: Vec<Room> = []
+    priv empty: Vec<u64> = []
+    priv names: std.SecureMap<Name, u64>
+    priv sources: std.SecureMap<u64, Source>
+    priv sweep_at: u64 = 0
 }
 
 /// `seed` is 32 random bytes. The key made of them is worth nothing after a restart, so it is not kept.

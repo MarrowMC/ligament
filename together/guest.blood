@@ -1,7 +1,7 @@
 /// A friend's side: whose pack they follow, and what their launcher is to do now.
 namespace together
 
-const SECOND: u64 = 1_000_000_000
+priv const SECOND: u64 = 1_000_000_000
 /// A yes to joining holds this long without the world. After that nobody expects a game to open by
 /// itself, and joining takes a click again.
 pub const PATIENCE: u64 = 900 * SECOND
@@ -35,16 +35,16 @@ pub struct Guest {
     pub follow: Option<Follow> = .None
     pub world: World = .Closed
     pub wishes: Vec<Wish> = []
-    inside: bool = false
+    priv inside: bool = false
     /// What they said yes to goes into the running game.
-    swaps: bool = false
+    priv swaps: bool = false
     /// They want to be in the world, and how long that holds without one.
-    until: Option<u64> = .None
+    priv until: Option<u64> = .None
 
-    linked: bool = false
-    greeted: bool = false
-    told: [u8; 32] = [0; 32]
-    inbox: Inbox = Inbox.new()
+    priv linked: bool = false
+    priv greeted: bool = false
+    priv told: [u8; 32] = [0; 32]
+    priv inbox: Inbox = Inbox.new()
 }
 
 pub fn Guest.new(name: str, move follow: Option<Follow>) -> Guest { Guest { name: name.clone(), follow: move follow } }

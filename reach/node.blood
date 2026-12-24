@@ -5,9 +5,9 @@ namespace reach
 
 /// Minecraft lets eight play in an opened world, its owner included.
 pub const FRIENDS: u64 = 7
-const EVENTS: u64 = 64
+priv const EVENTS: u64 = 64
 /// Answers waiting to be sent. Each is smaller than what it answers, and too many are not worth sending.
-const LETTERS: u64 = 64
+priv const LETTERS: u64 = 64
 
 pub enum Event {
     /// The relay has us: the room is held, or the friend can be reached.
@@ -30,19 +30,19 @@ pub struct Config {
     pub talks: bool = false
 }
 
-priv struct Letter { way: Way, bytes: std.bytes.Bytes }
+priv struct Letter { priv way: Way, priv bytes: std.bytes.Bytes }
 
 /// What both sides have.
 pub struct Node {
-    config: Config
-    place: Place
+    pub config: Config
+    pub place: Place
     pub peers: Vec<Peer> = []
     pub events: Vec<Event> = []
-    letters: Vec<Letter> = []
+    priv letters: Vec<Letter> = []
     /// Addresses a friend may try.
-    mine: Vec<std.sys.SocketAddr> = []
-    turn: u64 = 0
-    dice: Dice
+    priv mine: Vec<std.sys.SocketAddr> = []
+    priv turn: u64 = 0
+    priv dice: Dice
     /// Why a guest is no longer on the way or there.
     pub over: Option<Why> = .None
 }
@@ -253,7 +253,7 @@ pub fn Host.send(mut h: Host, mut out: std.bytes.Bytes, now: u64) -> Option<std.
 
 pub fn Host.due(h: Host, now: u64) -> u64 { h.node.due(now) }
 
-pub struct Guest { pub node: Node, dialling: Dialling }
+pub struct Guest { pub node: Node, priv dialling: Dialling }
 
 /// `when` is the wall clock in nanoseconds. It has to be larger each time a device dials the same host.
 pub fn Guest.new(key: [u8; 32], seed: [u8; 32], to: Invite, name: str, when: u64, move config: Config) -> Guest fails { wire.Refused } {

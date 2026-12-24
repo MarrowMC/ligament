@@ -13,10 +13,10 @@ namespace relay
     Symmetric
 }
 
-@derive(Copy) priv struct Hole { port: u16, to: std.sys.SocketAddr }
+@derive(Copy) priv struct Hole { priv port: u16, priv to: std.sys.SocketAddr }
 
 /// A home: one program behind one router.
-priv struct Home { nat: Nat, ip: u32, inside: std.sys.SocketAddr, port: u16 = 40_000u16, holes: Vec<Hole> = [] }
+priv struct Home { priv nat: Nat, priv ip: u32, priv inside: std.sys.SocketAddr, priv port: u16 = 40_000u16, priv holes: Vec<Hole> = [] }
 
 priv fn at(ip: u32, port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), port) }
 
@@ -35,27 +35,27 @@ priv fn Home.lets_in(h: Home, port: u16, from: std.sys.SocketAddr) -> bool {
     } }) is .Some(_)
 }
 
-priv struct Parcel { at: u64, from: std.sys.SocketAddr, to: std.sys.SocketAddr, home: u64, bytes: std.bytes.Bytes }
+priv struct Parcel { priv at: u64, priv from: std.sys.SocketAddr, priv to: std.sys.SocketAddr, priv home: u64, priv bytes: std.bytes.Bytes }
 
 priv struct World {
-    relay: Relay
-    host: reach.Host
-    guests: Vec<reach.Guest>
+    priv relay: Relay
+    priv host: reach.Host
+    priv guests: Vec<reach.Guest>
     /// The host's, then each guest's.
-    homes: Vec<Home>
-    parcels: Vec<Parcel> = []
-    rng: std.rand.Rng
-    now: u64 = 5_000_000_000
-    loss: u64 = 0
-    jitter: u64 = 0
+    priv homes: Vec<Home>
+    priv parcels: Vec<Parcel> = []
+    priv rng: std.rand.Rng
+    priv now: u64 = 5_000_000_000
+    priv loss: u64 = 0
+    priv jitter: u64 = 0
     /// Nothing gets through except by the relay.
-    cut: bool = false
-    dead_relay: bool = false
-    carried: u64 = 0
-    direct: u64 = 0
+    priv cut: bool = false
+    priv dead_relay: bool = false
+    priv carried: u64 = 0
+    priv direct: u64 = 0
 }
 
-const RELAY: u32 = 0x09090909
+priv const RELAY: u32 = 0x09090909
 
 priv fn random(mut rng: std.rand.Rng) -> [u8; 32] {
     let out: [u8; 32] = [0; 32]
@@ -425,7 +425,7 @@ priv fn World.worst(mut w: World, g: u64, id: u16, said: u64) -> Option<u64> {
 }
 
 /// The largest message that a program says in a talk today, a full pack.
-const LONGEST: u64 = 167_041
+priv const LONGEST: u64 = 167_041
 
 test "the game does not wait for what is said in the talk" {
     for hidden in [false, true] {

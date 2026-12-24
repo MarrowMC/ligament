@@ -34,7 +34,7 @@ pub const LARGEST: u64 = wire.DATAGRAM + CARRY_OVER
 pub const ADDRESS: u64 = 18
 
 /// A cookie is good for this long at least, and twice as long at most.
-const COOKIE_LIFE: u64 = 120 * SECOND
+priv const COOKIE_LIFE: u64 = 120 * SECOND
 
 /// A datagram's way to someone: straight to an address, or over a link of the relay that is there.
 @derive(Copy, Eq) pub struct Way { pub at: std.sys.SocketAddr, pub link: u32 = 0 }
@@ -111,7 +111,7 @@ pub fn room_key(mine: [u8; 32], theirs: [u8; 32]) -> Option<[u8; 32]> {
 }
 
 /// So much at once and so much a second, of bytes or of anything else.
-@derive(Copy) pub struct Bucket { left: u64, at: u64 }
+@derive(Copy) pub struct Bucket { priv left: u64, pub at: u64 }
 
 pub fn Bucket.full(most: u64, now: u64) -> Bucket { Bucket { left: most, at: now } }
 
@@ -164,7 +164,7 @@ pub fn Dice.number(mut d: Dice) -> u32 { std.bytes.load_u32_le(d.roll(), 0) | 1u
     Left
 }
 
-const WHYS: [Why; 4] = [.NotHosting, .Full, .Refused, .BadInvite]
+priv const WHYS: [Why; 4] = [.NotHosting, .Full, .Refused, .BadInvite]
 
 /// The first four are said to the other side.
 pub fn Why.code(w: Why) -> u8 {
@@ -172,4 +172,5 @@ pub fn Why.code(w: Why) -> u8 {
     0u8
 }
 
-fn Why.of(code: u8) -> Why { if code.to_u64() < WHYS.len() { WHYS[code.to_u64()] } else { .Refused } }
+/// The `Why` for a wire code, or `Refused` for an unknown one.
+pub fn Why.of(code: u8) -> Why { if code.to_u64() < WHYS.len() { WHYS[code.to_u64()] } else { .Refused } }

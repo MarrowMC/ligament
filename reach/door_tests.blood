@@ -1,9 +1,9 @@
 namespace reach
 
-const RELAY: std.sys.SocketAddr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x09090909 }, port: 443u16 }
+priv const RELAY: std.sys.SocketAddr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x09090909 }, port: 443u16 }
 
 /// A host and guests on links of a relay that is only pretended. What a guest sends is kept in `sent`.
-priv struct Street { host: Host, guests: Vec<Guest> = [], sent: Vec<std.bytes.Bytes> = [], rng: std.rand.Rng, now: u64 = 5_000_000_000, wall: u64 = 1_000 }
+priv struct Street { priv host: Host, priv guests: Vec<Guest> = [], priv sent: Vec<std.bytes.Bytes> = [], priv rng: std.rand.Rng, priv now: u64 = 5_000_000_000, priv wall: u64 = 1_000 }
 
 priv fn random(mut rng: std.rand.Rng) -> [u8; 32] {
     let out: [u8; 32] = [0; 32]
@@ -57,8 +57,8 @@ priv fn Street.decide(mut s: Street, yes: bool) {
 
 priv fn Street.is_in(s: Street, g: u64) -> bool { s.guests[g].node.peers.len() == 1 }
 
-const ADA: [u8; 32] = [7; 32]
-const BOB: [u8; 32] = [8; 32]
+priv const ADA: [u8; 32] = [7; 32]
+priv const BOB: [u8; 32] = [8; 32]
 
 test "a new device waits for the owner, and one that was let in is not asked about again" {
     let s = street(1)
