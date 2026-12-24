@@ -1,0 +1,260 @@
+/// What bad luck, a broken friend and a careless owner do to a session. Each of these once went wrong
+/// or could have.
+namespace wire
+
+/// Carries what `from` has to say straight to `to`, but for the first `lose` datagrams.
+priv fn hand_over(mut from: Session, mut to: Session, now: u64, lose: u64) -> u64 {
+    let n: u64 = 0
+    let road = std.bytes.Bytes.with_capacity(DATAGRAM)
+    while from.send(mut road, now) {
+        if n >= lose { let _ = to.receive(road, now) }
+        road.clear()
+        n += 1
+    }
+    n
+}
+
+/// Seals frames as `from` would, whatever they say.
+priv fn sealed(from: Session, theirs: u32, number: u64, frames: [u8]) -> std.bytes.Bytes {
+    let one = std.bytes.Bytes.new()
+    one.push_u32_le(KIND.to_u32())
+    one.push_u32_le(theirs)
+    one.push_u64_le(number)
+    let head = one.view_of().to_vec()
+    std.crypto.chacha20_poly1305_seal(from.keys.send, nonce_of(number), head, frames, mut one) ?? ()
+    move one
+}
+
+priv fn push_data(mut out: std.bytes.Bytes, kind: u8, id: u16, at: u64, data: [u8]) {
+    out.push_byte(kind)
+    out.push_u16_le(id)
+    out.push_u64_le(at)
+    out.push_u16_le(data.len().to_u16())
+    out.push_bytes(data)
+}
+
+test "giving a stream up is heard even if the word of it is lost" {
+    let w = world(1, Weather {})
+    let id = w.a.open(false) ?? 99u16
+    let _ = w.a.write(id, b"hello")
+    let _ = hand_over(mut w.a, mut w.b, w.now, 0)
+    w.a.drop(id)
+    w.now += 50 * MS
+    assert hand_over(mut w.a, mut w.b, w.now, 9) == 1
+    for _ in 0..20 { let _ = step(mut w, w.now + 1_000_000_000) }
+    assert w.b.flow(id) is .Gone
+    w.b.drop(id)
+    for _ in 0..20 { let _ = step(mut w, w.now + 1_000_000_000) }
+    assert w.a.streams.is_empty() && w.b.streams.is_empty()
+}
+
+test "a clock that steps back is no harm" {
+    let w = world(1, Weather {})
+    let id = w.a.open(false) ?? 99u16
+    let _ = w.a.write(id, b"hello")
+    let _ = hand_over(mut w.a, mut w.b, w.now, 0)
+    // The answer arrives before the question was asked, and is given before the question came.
+    let answer = std.bytes.Bytes.new()
+    w.b.owe_at = 0
+    assert w.b.send(mut answer, w.now - 90 * MS)
+    assert w.a.receive(answer, w.now - 40 * MS)
+    assert w.a.pace.flying == 0
+}
+test "a session that fell silent stays so and asks for nothing" {
+    let w = world(1, Weather {})
+    let late = std.bytes.Bytes.new()
+    let _ = w.b.open(false)
+    let id = w.b.open(false) ?? 99u16
+    let _ = w.b.write(id, b"late")
+    assert w.b.send(mut late, w.now)
+    w.now += SILENCE
+    assert !w.a.stands(w.now)
+    let _ = hand_over(mut w.a, mut w.b, w.now, 9)
+    assert w.a.due(w.now) == std.u64.MAX
+    assert !w.a.receive(late, w.now)
+    assert !w.a.stands(w.now)
+}
+
+test "a stream both ended is not taken for one given up" {
+    let w = world(1, Weather {})
+    let id = w.a.open(false) ?? 99u16
+    let _ = w.a.write(id, b"ask")
+    w.a.finish(id)
+    let sink = std.bytes.Bytes.new()
+    for _ in 0..9 { let _ = step(mut w, w.now + 100 * MS) }
+    let _ = w.b.read(id, mut sink, 99)
+    let _ = w.b.write(id, b"answer")
+    w.b.finish(id)
+    for _ in 0..9 { let _ = step(mut w, w.now + 100 * MS) }
+    assert w.a.read(id, mut sink, 99) == 6
+    assert w.a.flow(id) is .Ended
+    assert w.b.flow(id) is .Ended
+}
+
+test "there is no room in a stream that takes nothing" {
+    let w = world(1, Weather {})
+    let id = w.a.open(false) ?? 99u16
+    let _ = w.a.write(id, b"x")
+    let _ = hand_over(mut w.a, mut w.b, w.now, 0)
+    w.b.drop(id)
+    let _ = hand_over(mut w.b, mut w.a, w.now, 0)
+    assert w.a.write(id, b"y") == 0
+    assert w.a.room(id) == 0
+    assert w.b.room(id) == 0
+}
+
+test "both opening all they may at once is not a fault" {
+    let w = world(1, Weather {})
+    let (mine, theirs): (Vec<u16>, Vec<u16>) = ([], [])
+    while w.a.open(false) is .Some(id) { mine.push(id) }
+    while w.b.open(false) is .Some(id) { theirs.push(id) }
+    for id in mine { let _ = w.a.write(id, b"a") }
+    for id in theirs { let _ = w.b.write(id, b"b") }
+    for _ in 0..400 { let _ = step(mut w, w.now + 1_000_000_000) }
+    assert w.a.stands(w.now) && w.b.stands(w.now)
+    for id in mine { assert w.b.ready(id) == 1 }
+    for id in theirs { assert w.a.ready(id) == 1 }
+}
+
+test "a friend who never acknowledges costs a bounded list" {
+    let w = world(1, Weather {})
+    let id = w.a.open(false) ?? 99u16
+    let _ = w.a.write(id, b"never acknowledged")
+    let out = std.bytes.Bytes.new()
+    for n in 0..40_000 {
+        w.now += 1_000
+        assert w.a.receive(sealed(w.b, 7u32, n, [PING]), w.now)
+        out.clear()
+        while w.a.send(mut out, w.now) {}
+    }
+    assert w.a.flight.len() <= 8_192
+}
+
+test "a friend who leaves a hole after every byte costs a bounded list" {
+    let w = world(1, Weather {})
+    let number: u64 = 0
+    let at = WINDOW
+    for _ in 0..1_000 {
+        let frames = std.bytes.Bytes.new()
+        for _ in 0..80 {
+            at -= 2
+            push_data(mut frames, DATA, 1u16, at, b"x")
+        }
+        let _ = w.a.receive(sealed(w.b, 7u32, number, frames), w.now)
+        number += 1
+    }
+    assert w.a.streams[0].got.spans.len() <= 1_025
+}
+
+test "what a friend acknowledges with holes is sorted out in no time" {
+    let w = world(1, Weather {})
+    let id = w.a.open(false) ?? 99u16
+    w.a.pace.cwnd = CWND_MAX
+    let out = std.bytes.Bytes.new()
+    for _ in 0..8_000 {
+        w.now += MS
+        let _ = w.a.write(id, b"steps")
+        out.clear()
+        let _ = w.a.send(mut out, w.now)
+    }
+    let began = std.perf.now_ns()
+    for n in 0..500 {
+        let frames = std.bytes.Bytes.new()
+        frames.push_byte(ACK)
+        frames.push_u64_le(n * 16 + 15)
+        frames.push_u32_le(0u32)
+        frames.push_byte(8u8)
+        for _ in 0..8 { frames.push_u32_le(1u32); frames.push_u32_le(1u32) }
+        assert w.a.receive(sealed(w.b, 7u32, n, frames), w.now)
+    }
+    dbg((std.perf.now_ns() - began) / 1_000)
+    assert std.perf.now_ns() - began < 1_000 * MS
+}
+
+test "times measured on the old way do not count on the new one" {
+    let w = world(1, Weather {})
+    let id = w.a.open(false) ?? 99u16
+    let _ = w.a.write(id, b"x")
+    let _ = hand_over(mut w.a, mut w.b, w.now, 0)
+    w.a.moved(w.now + MS)
+    let _ = hand_over(mut w.b, mut w.a, w.now + 5 * MS, 0)
+    assert w.a.delay() == RTT_START
+}
+
+test "one lost goodbye is not half a minute of waiting" {
+    let w = world(1, Weather {})
+    w.a.leave()
+    assert w.a.due(w.now) == w.now
+    let _ = hand_over(mut w.a, mut w.b, w.now, 1)
+    assert !w.b.stands(w.now)
+    assert !w.a.stands(w.now)
+    let none: [u8; 32] = [0; 32]
+    assert w.a.keys.send == none && w.b.keys.recv == none
+}
+
+test "an end before what was already read is a fault" {
+    let w = world(1, Weather {})
+    let frames = std.bytes.Bytes.new()
+    push_data(mut frames, DATA, 1u16, 0, b"hello")
+    assert w.a.receive(sealed(w.b, 7u32, 0, frames), w.now)
+    let sink = std.bytes.Bytes.new()
+    assert w.a.read(1u16, mut sink, 9) == 5
+    frames.clear()
+    push_data(mut frames, DATA_END, 1u16, 0, b"hi")
+    let _ = w.a.receive(sealed(w.b, 7u32, 1, frames), w.now)
+    assert w.a.leaving
+}
+
+test "an owner who wakes late still fills the road" {
+    // 40 ms there and back, and a clock that only ticks every 16 ms, as one of Windows does.
+    let w = world(1, Weather {})
+    let id = w.a.open(false) ?? 99u16
+    let much = Vec.filled(HELD, 1u8)
+    let sink = std.bytes.Bytes.new()
+    let (put, got): (u64, u64) = (0, 0)
+    let from = w.now
+    while got < 4_000_000 {
+        put += w.a.write(id, much)
+        let next = w.now + 16 * MS
+        for p in 0..2 { let _ = hand_over_later(mut w, p == 0) }
+        w.now = next
+        deliver(mut w.there, mut w.b, w.now)
+        deliver(mut w.back, mut w.a, w.now)
+        sink.clear()
+        got += w.b.read(id, mut sink, WINDOW)
+        assert w.now - from < 60_000 * MS
+    }
+    dbg((w.now - from) / MS)
+    assert w.now - from < 2_500 * MS
+}
+
+priv fn hand_over_later(mut w: World, a: bool) {
+    loop {
+        let out = std.bytes.Bytes.with_capacity(DATAGRAM)
+        if a {
+            if !w.a.send(mut out, w.now) { return }
+            carry(mut w.there, w.weather, mut w.rng, move out, w.now)
+        } else {
+            if !w.b.send(mut out, w.now) { return }
+            carry(mut w.back, w.weather, mut w.rng, move out, w.now)
+        }
+    }
+}
+
+test "once the handshake is done no second answer is taken" {
+    let psk: [u8; 32] = [9; 32]
+    let host: [u8; 32] = [4; 32]
+    let (one, two, none) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let once: [u8; 32] = [6; 32]
+    let d = Dial.begin([5; 32], std.crypto.x25519_public(host), once, b"", b"", mut one)?
+    let k = Knock.read(host, b"", one, mut none)?
+    let _ = k.answer(psk, [7; 32], b"", mut two)?
+    let _ = d.finish(psk, two, mut none)?
+    // Whoever knows the invite and saw the packets knows all that a wiped `Dial` holds.
+    let zero: [u8; 32] = [0; 32]
+    let public = std.crypto.x25519_public(zero)
+    let forged = std.bytes.Bytes.new()
+    let fake = Knock { who: public, t: d.t.clone(), e: public }
+    let _ = fake.answer(psk, [8; 32], b"", mut forged)?
+    assert (try d.finish(psk, forged, mut none)).is_err()
+}

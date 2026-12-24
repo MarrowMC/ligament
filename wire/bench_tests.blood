@@ -1,0 +1,52 @@
+/// One packet written, sealed, carried in memory, opened and read, with its share of the answers.
+namespace wire
+
+priv fn carry_one(mut b: std.perf.Bencher, size: u64) -> u64 {
+    let one: [u8; 32] = [1; 32]
+    let two: [u8; 32] = [2; 32]
+    let from = Session.new(Keys { send: one, recv: two, hash: one }, 7u32, true, 0)
+    let to = Session.new(Keys { send: two, recv: one, hash: one }, 9u32, false, 0)
+    let id = from.open(false) ?? return 0
+    let data = Vec.filled(size, 7u8)
+    let road = std.bytes.Bytes.with_capacity(DATAGRAM)
+    let sink = std.bytes.Bytes.with_capacity(DATAGRAM)
+    let now: u64 = 0
+    let got: u64 = 0
+    while b.step() {
+        now += 1_000_000
+        let _ = from.write(id, data)
+        road.clear()
+        while from.send(mut road, now) {
+            let _ = to.receive(road, now)
+            road.clear()
+        }
+        sink.clear()
+        got += to.read(id, mut sink, DATAGRAM)
+        while to.send(mut road, now) {
+            let _ = from.receive(road, now)
+            road.clear()
+        }
+    }
+    got
+}
+
+pub fn bench_full_packet(mut b: std.perf.Bencher) -> u64 { carry_one(mut b, 1_100) }
+
+pub fn bench_game_packet(mut b: std.perf.Bencher) -> u64 { carry_one(mut b, 60) }
+
+/// The cipher alone over a full packet, both ways: what the rest is measured against.
+pub fn bench_cipher_alone(mut b: std.perf.Bencher) -> u64 {
+    let key: [u8; 32] = [1; 32]
+    let data = Vec.filled(1_100, 7u8)
+    let road = std.bytes.Bytes.with_capacity(DATAGRAM)
+    let sink = std.bytes.Bytes.with_capacity(DATAGRAM)
+    let n: u64 = 0
+    while b.step() {
+        road.clear()
+        sink.clear()
+        n += 1
+        std.crypto.chacha20_poly1305_seal(key, nonce_of(n), b"", data, mut road) ?? ()
+        std.crypto.chacha20_poly1305_open(key, nonce_of(n), b"", road, mut sink) ?? ()
+    }
+    sink.len()
+}
