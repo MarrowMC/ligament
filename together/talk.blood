@@ -24,6 +24,8 @@ const WORLD: u8 = 5u8
 const ANSWER: u8 = 6u8
 
 const HEAD: u64 = 5
+/// The longest message, which is a full pack.
+pub const LONGEST: u64 = HEAD + PACK_MAX
 const FORMAT: u8 = 1u8
 /// Suggestions of one friend that wait for an answer.
 pub const ASKS: u64 = 8
