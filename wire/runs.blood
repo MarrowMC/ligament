@@ -29,8 +29,9 @@ pub fn Runs.add(mut r: Runs, from: u64, to: u64) {
         one = Span { from: std.num.min(one.from, r.spans[end].from), to: std.num.max(one.to, r.spans[end].to) }
         end += 1
     }
-    r.close_up(at, end)
-    r.spans.insert_copy(at, one) ?? ()
+    if at == end { return r.spans.insert_copy(at, one) ?? () }
+    r.spans[at] = one
+    r.close_up(at + 1, end)
 }
 
 /// Takes `from..to` out again.
@@ -52,6 +53,7 @@ pub fn Runs.has(r: Runs, n: u64) -> bool {
 
 /// Drops the spans `at..end` and moves the rest down.
 fn Runs.close_up(mut r: Runs, at: u64, end: u64) {
+    if at == end { return }
     let rest = r.spans.len() - end
     r.spans.copy_within(at, end, rest)
     r.spans.truncate(at + rest)
