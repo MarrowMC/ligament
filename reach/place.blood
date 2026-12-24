@@ -1,9 +1,10 @@
 /// Our place at the relay: the room we hold, or the link we have into someone's.
 namespace reach
 
-const KEEP: u64 = 15 * SECOND
+/// How often a host shows that it is there, which is also how soon a relay that was restarted knows it.
+const KEEP: u64 = 5 * SECOND
 const ASK_FIRST: u64 = 300 * MS
-const ASK_MOST: u64 = 5 * SECOND
+const ASK_MOST: u64 = 2 * SECOND
 
 pub struct Place {
     pub relay: std.sys.SocketAddr

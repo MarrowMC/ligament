@@ -302,12 +302,39 @@ test "seven friends play at once and the eighth is told there is no room" {
     assert w.host.node.peers.len() == 7
 }
 
-test "the relay can go away and come back" {
+test "the relay is restarted, while nobody says anything and while they do" {
     let w = world(11, .Port, Config {})
     let i = w.host.invite(open_house())
     let g = join(mut w, i, .Symmetric, false)
     w.run(3_000)
     assert !w.is_direct(g)
-    let secret = random(mut w.rng)
-    assert w.talk(g, 400_000, 100, { mut w => w.relay = Relay.new(Config {}, secret) })
+    w.dead_relay = true
+    w.run(20_000)
+    w.dead_relay = false
+    let (a, b) = (random(mut w.rng), random(mut w.rng))
+    w.relay = Relay.new(Config {}, a)
+    let from = w.now
+    assert w.talk(g, 400_000, 0, { mut _ => () })
+    assert w.now - from < 8 * reach.SECOND
+    let from = w.now
+    assert w.talk(g, 2_000_000, 300, { mut w => w.relay = Relay.new(Config {}, b) })
+    assert w.now - from < 8 * reach.SECOND
+}
+
+test "a friend who is gone without a goodbye is missed, and one with a goodbye is not waited for" {
+    let w = world(12, .Port, Config {})
+    let i = w.host.invite(open_house())
+    let (a, b) = (join(mut w, i, .Port, false), join(mut w, i, .Port, false))
+    w.run(3_000)
+    w.guests[a].node.peers[0].session.leave()
+    w.run(200)
+    assert w.host.node.peers.len() == 1
+    w.cut = true
+    w.dead_relay = true
+    w.run(31_000)
+    assert w.host.node.peers.is_empty() && w.guests[b].node.over == .Some(.Silent)
+    // The program is not left waiting for something else to happen.
+    assert w.guests[b].due(w.now) == w.now && w.host.node.over is .None
+    let told = [why for e in w.host.node.events if e is .Gone { why, .. }]
+    assert told == [.Left, .Silent]
 }

@@ -155,7 +155,8 @@ fn Peer.over(p: Peer, carries: bool, now: u64) -> Option<Why> {
     if !p.arrived { return if now >= p.born + ARRIVE { .Some(.NoAnswer) } else { .None } }
     if p.on == 0 && !carries && now >= p.lone + LOOK { return .Some(.NoWay) }
     if p.session.stands(now) { return .None }
-    .Some(if now >= p.heard + wire.SILENCE { .Silent } else { .Left })
+    // A goodbye is the last thing that is heard, and it has just come.
+    .Some(if now < p.heard + SECOND { .Left } else { .Silent })
 }
 
 priv fn nonce_of(count: u64) -> [u8; 12] {

@@ -42,7 +42,7 @@ pub struct Node {
     mine: Vec<std.sys.SocketAddr> = []
     turn: u64 = 0
     dice: Dice
-    /// Why a guest is no longer on the way or there. A host goes on.
+    /// Why a guest is no longer on the way or there.
     pub over: Option<Why> = .None
 }
 
@@ -159,7 +159,8 @@ priv fn Node.part(mut n: Node, now: u64) {
     let i: u64 = 0
     while i < n.peers.len() {
         if n.peers[i].over(n.place.carries, now) is .Some(why) {
-            n.over = .Some(why)
+            // A host goes on without them.
+            if n.place.key is .None { n.over = .Some(why) }
             if n.peers[i].arrived { n.tell(.Gone { name: n.peers[i].name.clone(), why }) }
             let _ = n.peers.try_remove(i)
         } else {
@@ -169,7 +170,7 @@ priv fn Node.part(mut n: Node, now: u64) {
 }
 
 priv fn Node.due(n: Node, now: u64) -> u64 {
-    if !n.letters.is_empty() { return now }
+    if !n.letters.is_empty() || n.over is .Some(_) { return now }
     let at = n.place.next
     for p in n.peers { at = std.num.min(at, p.due(n.place.carries, now)) }
     std.num.max(at, now)
