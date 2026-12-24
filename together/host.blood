@@ -1,0 +1,148 @@
+/// The owner's side: the pack, the world, what friends would like, and a line to each friend.
+namespace together
+
+/// Suggestions kept for the owner, from everybody together.
+pub const WISHES: u64 = 64
+/// Names kept with a suggestion.
+const NAMES: u64 = 8
+
+/// Mods that friends suggest. The same one from several is one entry, for the latest version named.
+pub struct Suggestion {
+    pub id: str
+    /// Empty for the newest.
+    pub version: str
+    pub by: Vec<str>
+    /// The owner took it, and it goes out with the next revision.
+    pub taken: bool = false
+}
+
+pub struct Host {
+    pub pack: Pack
+    pub world: World = .Closed
+    pub suggestions: Vec<Suggestion> = []
+    /// Counts the times the world opened.
+    opened: u64 = 0
+}
+
+/// Tells everybody how the world is. `.Coming` is for when the game starts or starts again.
+pub fn Host.turn(mut h: Host, world: World) {
+    if world is .Open { h.opened += 1 }
+    h.world = world
+}
+
+/// Puts out what `Pack.next` made of the owner's mods. It is meant for the click that starts the world,
+/// so that ten mods added one by one are one change to a friend, and the newest pack is always the one
+/// that the world is made of. False if it does not come next, or is for an older Minecraft, which would
+/// not open the world: that takes a pack of its own.
+pub fn Host.publish(mut h: Host, move p: Pack) -> bool {
+    if p.before != h.pack.hash || rank(p.game, h.pack.game) is .Less { return false }
+    h.pack = move p
+    if h.world is .Open { h.world = .Coming }
+    // One that was taken and then left out after all has its answer too.
+    h.suggestions.retain { s => !s.taken && !h.pack.grants(s.id, s.version) }
+    true
+}
+
+/// The owner's one click. Adding the mod to their own pack is up to the caller, who knows what else
+/// it needs.
+pub fn Host.take(mut h: Host, id: str) { for s in mut h.suggestions { if s.id == id { s.taken = true } } }
+
+pub fn Host.refuse(mut h: Host, id: str) { h.suggestions.retain { s => s.id != id } }
+
+priv fn Host.wish(mut h: Host, id: str, version: str, by: str) {
+    if h.pack.grants(id, version) { return }
+    if h.suggestions.find_index({ s => s.id == id }) is .Some(i) {
+        if rank(version, h.suggestions[i].version) is .Greater {
+            h.suggestions[i].version = version.clone()
+            h.suggestions[i].taken = false
+        }
+        if h.suggestions[i].by.len() < NAMES && !h.suggestions[i].by.contains(by) { h.suggestions[i].by.push(by.clone()) }
+    } else if h.suggestions.len() < WISHES {
+        h.suggestions.push(Suggestion { id: id.clone(), version: version.clone(), by: [by.clone()] })
+    }
+}
+
+/// How it stands with a wish. One that is neither granted nor waiting was refused.
+priv fn Host.answer(h: Host, w: Wish) -> Answer {
+    if h.pack.grants(w.id, w.version) { return .Yes }
+    let i = h.suggestions.find_index({ s => s.id == w.id }) ?? return .No
+    if h.suggestions[i].taken { .Yes } else { .Waiting }
+}
+
+/// The talk with one friend, for as long as they are connected.
+pub struct Line {
+    /// What they call themselves, once they have said it.
+    pub name: str = ""
+    inbox: Inbox = Inbox.new()
+    greeted: bool = false
+    knows: [u8; 32] = [0; 32]
+    has: [u8; 32] = [0; 32]
+    world: Option<World> = .None
+    opened: u64 = 0
+    wishes: Vec<Wish> = []
+}
+
+pub fn Line.new() -> Line { Line {} }
+
+/// Whether their game is made of the pack as it is now.
+pub fn Line.is_ready(l: Line, h: Host) -> bool { l.has == h.pack.hash }
+
+/// Takes in what they sent, in any pieces. False if it makes no sense, and then the line is to be
+/// closed.
+pub fn Line.receive(mut l: Line, mut h: Host, bytes: [u8]) -> bool {
+    l.inbox.bytes.push_bytes(bytes)
+    (try { while l.inbox.message()? is .Some(m) { l.accept(mut h, m.0, m.1)? } }).is_ok()
+}
+
+priv fn Line.accept(mut l: Line, mut h: Host, kind: u8, body: [u8]) fails { Refused } {
+    let r = std.bytes.Reader.new(body)
+    // Hello comes first and once.
+    if l.greeted == (kind == HELLO) { fail Refused {} }
+    if kind == HELLO {
+        if r.u8() != .Some(FORMAT) { fail Refused {} }
+        l.name = take_text(mut r)?
+        fill(mut r, mut l.knows)?
+        l.greeted = true
+    } else if kind == HAVE {
+        fill(mut r, mut l.has)?
+    } else if kind == ASK {
+        let w = Wish { id: take_text(mut r)?, version: take_text(mut r)? }
+        if !is_plain(w.id) || (!w.version.is_empty() && !is_plain(w.version)) || l.wishes.len() == ASKS { fail Refused {} }
+        h.wish(w.id, w.version, l.name)
+        l.wishes.push(move w)
+    } else {
+        fail Refused {}
+    }
+    if !r.is_empty() { fail Refused {} }
+}
+
+/// Adds the next message for them to `out`, or says there is none. Ask again after anything arrived
+/// or changed, and once the last one is on its way.
+pub fn Line.send(mut l: Line, h: Host, mut out: std.bytes.Bytes) -> bool {
+    if !l.greeted { return false }
+    if l.knows != h.pack.hash {
+        say(mut out, PACK, h.pack.signed)
+        l.knows = h.pack.hash
+        // The friend forgets these as the pack arrives, and both must count the same.
+        l.wishes.retain { w => !h.pack.grants(w.id, w.version) }
+        return true
+    }
+    for i in 0..l.wishes.len() {
+        let now = h.answer(l.wishes[i])
+        if now == l.wishes[i].answer { continue }
+        let body = std.bytes.Bytes.new()
+        push_text(mut body, l.wishes[i].id)
+        body.push_byte(if now is .Yes { 1u8 } else { 0u8 })
+        say(mut out, ANSWER, body)
+        l.wishes[i].answer = now
+        if now is .No || h.pack.grants(l.wishes[i].id, l.wishes[i].version) { let _ = l.wishes.remove(i) ?? return true }
+        return true
+    }
+    // A world that closed and opened again while they heard nothing is not the one they were in.
+    let world = if l.world == .Some(.Open) && l.opened != h.opened { World.Coming } else { h.world }
+    if l.world == .Some(world) { return false }
+    say(mut out, WORLD, [match world { .Closed => 0u8, .Coming => 1u8, .Open => 2u8 }])
+    l.world = .Some(world)
+    l.opened = h.opened
+    true
+}

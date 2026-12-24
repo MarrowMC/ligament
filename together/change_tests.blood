@@ -1,0 +1,139 @@
+namespace together
+
+/// What the registry says when the owner told the truth.
+priv fn facts_of(p: Pack) -> Vec<Fact> { [Fact { mod: m.clone(), reaches_out: false, left: 0 } for m in p.mods] }
+
+priv fn change(from: Pack, to: Pack, mine: Mine, facts: Vec<Fact>) -> Change { Follow { seen: to.clone(), have: .Some(from.clone()) }.change(mine, facts) }
+
+priv fn fresh(to: Pack, mine: Mine, facts: Vec<Fact>) -> Change { Follow { seen: to.clone() }.change(mine, facts) }
+
+/// The words for going from some mods to others, with the button of a game that runs.
+priv fn words(from: Vec<Mod>, to: Vec<Mod>, mine: Mine) -> (str, str) fails { Refused } {
+    let (p, q) = (pack_of(from.clone())?, pack_of(to.clone())?)
+    let c = change(p, q, mine, facts_of(q))
+    (c.button(true, .Open, { id => named(id) }) ?? "", c.line({ id => named(id) }))
+}
+
+priv fn named(id: str) -> str {
+    match id {
+        "mekanism" => "Mekanism"
+        "jei" => "JEI"
+        "long" => "The Exceedingly Long Name of a Möd That Goes On"
+        _ => id.clone()
+    }
+}
+
+test "one, two, three and many read right" {
+    let base: Vec<Mod> = []
+    let m = [mod_of("mekanism", "1"), mod_of("b", "1"), mod_of("c", "1"), mod_of("d", "1")]
+    assert words(base, m[0..1].to_vec(), Mine {})? == ("Restart and join: adds Mekanism", "adds Mekanism")
+    assert words(base, m[1..3].to_vec(), Mine {})? == ("Restart and join: adds b and c", "adds b and c")
+    assert words(base, m[1..4].to_vec(), Mine {})? == ("Restart and join: adds b and 2 more", "adds b, c and d")
+    assert words(base, m.to_vec(), Mine {})? == ("Restart and join: adds b and 3 more", "adds b, c and 2 more")
+    assert words(base, many(1_000), Mine {})?.0 == "Restart and join: adds applied-energistics-2 and 999 more"
+}
+
+test "a removed mod and an older version are named before what is added" {
+    let from: Vec<Mod> = [mod_of("jei", "1.10.0"), mod_of("gone", "1.0.0"), mod_of("mekanism", "1.0.0")]
+    let to: Vec<Mod> = [mod_of("jei", "1.9.0"), mod_of("mekanism", "1.0.1"), mod_of("new", "1.0.0")]
+    let (button, line) = words(from, to, Mine {})?
+    assert button == "Restart and join: removes gone"
+    assert line == "removes gone; takes JEI back a version; adds new; updates Mekanism; backs up your worlds first"
+}
+
+test "a mod that newly reaches outside the game comes first, and none of them hides behind a number" {
+    let to = pack_of([mod_of(id, "1") for id in ["a", "b", "c", "d", "e", "f"]])?
+    let facts = [Fact { mod: m.clone(), reaches_out: m.id != "f", left: 3_000_000 } for m in to.mods]
+    let c = fresh(to, Mine { trusted: ["a"] }, facts)
+    assert c.outside == ["b", "c", "d", "e"] && c.left == 18_000_000
+    assert c.button(false, .Coming, { id => named(id) }) == .Some("Join: lets b and 3 more reach outside the game")
+    assert c.line({ id => named(id) }) == "lets b, c, d and e reach outside the game; adds a, b and 4 more; downloads 17 MB"
+}
+
+test "a mod that already was here asks once it reaches outside, and the game need not restart for it" {
+    let p = pack_of([mod_of("jei", "1")])?
+    let c = change(p, p, Mine {}, [Fact { mod: p.mods[0].clone(), reaches_out: true, left: 0 }])
+    assert !c.restarts() && c.button(true, .Open, { id => named(id) }) == .Some("Join: lets JEI reach outside the game")
+}
+
+test "the owner's word is not taken: a mod the registry has otherwise cannot be pressed" {
+    let to = pack_of([mod_of("jei", "1"), mod_of("mekanism", "1")])?
+    let facts = facts_of(to)
+    facts[1].mod.sum[3] = facts[1].mod.sum[3] ^ 1u8
+    let c = fresh(to, Mine {}, facts)
+    assert c.lost == ["mekanism"] && c.button(false, .Coming, { id => named(id) }) is .None
+    assert c.line({ id => named(id) }) == "the registry does not have Mekanism as this pack does"
+    assert fresh(to, Mine {}, []).lost.len() == 2
+}
+
+test "the button says what a press will do" {
+    let p = pack_of([mod_of("jei", "1")])?
+    let q = pack_of([mod_of("jei", "2")])?
+    let c = change(p, q, Mine {}, facts_of(q))
+    assert c.button(true, .Open, { id => named(id) }) == .Some("Restart and join: updates JEI")
+    assert c.button(false, .Coming, { id => named(id) }) == .Some("Join: updates JEI")
+    assert c.button(false, .Closed, { id => named(id) }) == .Some("Get ready: updates JEI")
+    let same = change(p, p, Mine {}, facts_of(p))
+    assert same.button(true, .Open, { id => named(id) }) == .Some("Join") && same.line({ id => named(id) }).is_empty()
+    assert same.button(false, .Closed, { id => named(id) }) is .None
+}
+
+test "another Minecraft is said and backed up for" {
+    let p = pack_of([mod_of("jei", "1")])?
+    let q = p.next(key_of(7u8), p.name, "26.5", [mod_of("jei", "1")])? ?? fail Refused {}
+    let c = change(p, q, Mine {}, facts_of(q))
+    assert c.restarts() && c.needs_backup()
+    assert c.button(true, .Open, { id => named(id) }) == .Some("Restart and join: moves to Minecraft 26.5")
+    assert c.line({ id => named(id) }) == "moves to Minecraft 26.5; backs up your worlds first"
+}
+
+test "an older Minecraft is not offered, because it would not open the worlds" {
+    let p = pack_of([mod_of("jei", "1")])?
+    let q = p.next(key_of(7u8), p.name, "26.3.9", [mod_of("jei", "1")])? ?? fail Refused {}
+    let c = change(p, q, Mine {}, facts_of(q))
+    assert !c.is_possible() && c.button(true, .Open, { id => named(id) }) is .None
+    assert c.line({ id => named(id) }) == "goes back to Minecraft 26.3.9, which cannot open the worlds you have"
+    let h = Host { pack: p.clone() }
+    assert !h.publish(q.clone()) && h.pack.hash == p.hash
+}
+
+test "a long name is cut on the button and whole in the line" {
+    let (button, line) = words([], [mod_of("long", "1")], Mine {})?
+    assert button == "Restart and join: adds The Exceedingly Long Name of…"
+    assert line == "adds The Exceedingly Long Name of a Möd That Goes On"
+}
+
+test "the player's own mods stay, and those that cannot come along are said once" {
+    let mine = Mine { extras: [client("map", "1"), mod_of("ores", "1"), client("jei", "2")] }
+    let p = pack_of([mod_of("mekanism", "1")])?
+    let q = after(p, [mod_of("mekanism", "1"), mod_of("jei", "1")])?
+    // Their own JEI was newer, so for them the pack takes it back.
+    let c = change(p, q, mine, facts_of(q))
+    assert c.added.is_empty() && c.back == ["jei"] && c.aside == ["jei"]
+    assert c.line({ id => named(id) }) == "takes JEI back a version; sets aside your own JEI while you follow this pack; backs up your worlds first"
+    let f = Follow { seen: q.clone(), have: .Some(q.clone()) }
+    assert f.mods(mine.extras) == [mod_of("jei", "1"), mod_of("mekanism", "1"), client("map", "1")]
+    // And once the pack gives it up, theirs is back.
+    let r = after(q, [mod_of("mekanism", "1")])?
+    let back = change(q, r, mine, facts_of(r))
+    assert back.updated == ["jei"] && back.removed.is_empty() && back.aside.is_empty()
+    // Marrow would turn them away with a mod that the world does not have.
+    let first = fresh(p, mine, facts_of(p))
+    assert first.aside == ["ores"]
+    assert first.line({ id => named(id) }) == "adds Mekanism; sets aside your own ores while you follow this pack"
+}
+
+test "a mod they already had at that version changes nothing" {
+    let mine = Mine { extras: [client("jei", "1")] }
+    let p = pack_of([mod_of("mekanism", "1")])?
+    let q = after(p, [mod_of("mekanism", "1"), mod_of("jei", "1")])?
+    assert !change(p, q, mine, facts_of(q)).restarts()
+    assert !change(q, p, mine, facts_of(p)).restarts()
+}
+
+test "versions are ordered as the registry's are" {
+    let rising = ["0.0.9", "0.0.10", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.1", "1.99999999999999999999999.0", "2.0.0"]
+    for i in 0..rising.len() { for j in 0..rising.len() { assert rank(rising[i], rising[j]) == i.cmp(j) } }
+    assert rank("1.0.0+7", "1.0.0+8-x") is .Equal
+    assert rank("", "0") is .Less
+}

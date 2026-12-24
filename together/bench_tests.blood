@@ -1,0 +1,33 @@
+/// `blood bench together`. The numbers in the README come from here.
+namespace together
+
+/// A thousand mods here, and a hundred of them different in what is offered.
+priv fn thousand() -> (Follow, Vec<Fact>) fails { Refused } {
+    let mods = many(1_000)
+    let p = pack_of(mods.clone())?
+    for i in 0..100 { mods[i * 10] = mod_of(mods[i * 10].id, "99.0.0") }
+    let q = after(p, move mods)?
+    let facts = facts_of(q)
+    (Follow { seen: move q, have: .Some(move p) }, move facts)
+}
+
+pub fn bench_change_of_1000(mut b: std.perf.Bencher) -> u64 {
+    let (f, facts) = thousand() ?? return 0
+    let n: u64 = 0
+    while b.step() { n += f.change(Mine {}, facts).updated.len().black_box() }
+    n
+}
+
+pub fn bench_read_1000(mut b: std.perf.Bencher) -> u64 {
+    let (f, _) = thousand() ?? return 0
+    let n: u64 = 0
+    while b.step() { n += (Pack.read(f.seen.signed) ?? return 0).mods.len().black_box() }
+    n
+}
+
+test "the change of a thousand mods is the one that was made" {
+    let (f, facts) = thousand()?
+    let c = f.change(Mine {}, facts)
+    assert c.updated.len() == 100 && c.added.is_empty() && c.removed.is_empty() && c.lost.is_empty()
+    assert c.line({ id => id.clone() }) == "updates applied-energistics-2-14, applied-energistics-2-19 and 98 more"
+}

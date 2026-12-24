@@ -1,0 +1,70 @@
+namespace together
+
+priv fn after(p: Pack, move mods: Vec<Mod>) -> Pack fails { Refused } { p.next(key_of(7u8), p.name, p.game, move mods)? ?? fail Refused {} }
+
+test "older and repeated revisions never take the place of a newer one" {
+    let one = pack_of(many(1))?
+    let two = after(one, many(2))?
+    let three = after(two, many(3))?
+    let f = Follow { seen: one.clone() }
+    assert f.hear(two.clone()) && f.hear(three.clone())
+    assert f.hear(three.clone()) && f.split is .None && f.seen.hash == three.hash
+    // It may be a replay, or an owner back from an old copy. A person has to say which.
+    assert f.hear(one.clone()) && f.split is .Some(_) && f.seen.hash == three.hash
+    // Hearing the newest again clears it up.
+    assert f.hear(three.clone()) && f.split is .None
+}
+
+test "somebody else's pack and another pack of the same owner are refused" {
+    let p = pack_of(many(1))?
+    let f = Follow { seen: p.clone() }
+    let theirs = Pack.new(key_of(8u8), p.id, p.name, p.game, many(2))?
+    let other = Pack.new(key_of(7u8), [1; 16], p.name, p.game, many(2))?
+    assert !f.hear(move theirs) && !f.hear(move other)
+    assert f.seen.hash == p.hash && f.split is .None
+}
+
+test "two packs with one number stop everything until a person decides" {
+    let one = pack_of(many(1))?
+    let (left, right) = (after(one, many(2))?, after(one, many(3))?)
+    let f = Follow { seen: one.clone(), have: .Some(one.clone()) }
+    assert f.hear(left.clone()) && f.hear(right.clone())
+    assert f.split is .Some(_) && f.seen.hash == left.hash
+    // What the owner puts out meanwhile waits as well, and the last of it counts.
+    let last = after(right, many(5))?
+    assert f.hear(last.clone()) && f.seen.hash == left.hash
+    f.settle()
+    assert f.split is .None && f.seen.hash == last.hash && !f.agreed && !f.is_current()
+}
+
+test "the next revision has to name the one that was seen, and a later one cannot be held to it" {
+    let one = pack_of(many(1))?
+    let two = after(pack_of(many(4))?, many(2))?
+    let f = Follow { seen: one.clone() }
+    assert f.hear(two.clone()) && f.split is .Some(_)
+    let g = Follow { seen: one.clone() }
+    assert g.hear(after(two, many(3))?) && g.split is .None && g.seen.revision == 3
+}
+
+test "a new name, or a mod put back before anybody pressed, asks nothing" {
+    let one = pack_of(many(2))?
+    let f = Follow { seen: one.clone(), have: .Some(one.clone()) }
+    let named = one.next(key_of(7u8), "Another name", one.game, many(2))? ?? fail Refused {}
+    assert f.hear(named.clone()) && f.is_current() && f.seen.name == "Another name"
+    let three = after(named, many(3))?
+    assert f.hear(three.clone()) && !f.is_current()
+    assert f.hear(after(three, many(2))?) && f.is_current()
+}
+
+test "a pack can become one's own, with one's own mods in it, and then nobody else changes it" {
+    let p = pack_of(many(3))?
+    let f = Follow { seen: p.clone() }
+    let extras: Vec<Mod> = [client("minimap", "2.0.0"), mod_of("ores", "1.0.0"), mod_of("mekanism", "9.9.9")]
+    assert f.to_own(key_of(3u8), [5; 16], extras)? is .None
+    f.have = .Some(p.clone())
+    let mine = f.to_own(key_of(3u8), [5; 16], extras)? ?? fail Refused {}
+    assert mine.revision == 1 && mine.owner == std.crypto.ed25519_public(key_of(3u8)) && mine.id != p.id
+    // What was set aside is back, at the version they chose.
+    assert mine.mods.len() == 5 && extras.all({ e => mine.mods.contains(e) })
+    assert !f.hear(move mine)
+}

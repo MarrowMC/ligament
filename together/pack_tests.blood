@@ -1,0 +1,115 @@
+namespace together
+
+/// Ids as long as real ones are.
+const NAMES_OF: [str; 12] = ["mekanism", "refinedstorage", "applied-energistics-2", "jei", "create", "farmers-delight", "sophisticated-backpacks", "botania", "ender-io", "waystones", "immersive-engineering", "journeymap"]
+
+const SIDES: [Side; 3] = [.Both, .Client, .Server]
+
+priv fn key_of(n: u8) -> [u8; 32] { [n; 32] }
+
+priv fn mod_of(id: str, version: str) -> Mod { Mod.new(id, version, "both", [Layer { kind: "code", blake3: "$id-$version", size: 1_000 }]) }
+
+/// One that changes only what its player sees.
+priv fn client(id: str, version: str) -> Mod { Mod { side: .Client, ..mod_of(id, version) } }
+
+priv fn many(n: u64) -> Vec<Mod> {
+    [mod_of(if i < 12 { NAMES_OF[i].clone() } else { "${NAMES_OF[i % 12]}-${i / 12}" }, "${i % 20}.${i % 7}.${i % 11}") for i in 0..n]
+}
+
+priv fn pack_of(move mods: Vec<Mod>) -> Pack fails { Refused } { Pack.new(key_of(7u8), [9; 16], "Alex's pack", "26.4.1", move mods)? }
+
+test "a pack comes back the same, and its mods in order" {
+    let p = pack_of([client("jei", "1.2.0"), mod_of("create", "0.6.1-beta+3")])?
+    let q = Pack.read(p.signed)?
+    assert q.mods == p.mods && q.hash == p.hash && q.signed == p.signed
+    assert q.name == "Alex's pack" && q.game == "26.4.1" && q.revision == 1
+    assert q.mods[0].id == "create" && q.mods[0].side is .Both && q.mods[1].side is .Client && q.find("jei") == .Some(1) && q.find("jej") is .None
+    assert q.owner == std.crypto.ed25519_public(key_of(7u8))
+    assert pack_of([])?.mods.is_empty()
+}
+
+test "equal packs are equal bytes, and any difference is another hash" {
+    let p = pack_of([mod_of("a", "1"), mod_of("b", "1")])?
+    assert pack_of([mod_of("b", "1"), mod_of("a", "1")])?.signed == p.signed
+    assert pack_of([mod_of("a", "1"), mod_of("b", "2")])?.hash != p.hash
+    // The bytes are a promise to every launcher that is out there.
+    assert std.enc.hex_str(p.hash) == "267619ee34582a18265c89b94e5b69cf693fa25869edc67c11c8d021e41ea995"
+}
+
+test "a sum stands for every layer, its size and its order" {
+    let a = Layer { kind: "code", blake3: "aa", size: 1 }
+    let b = Layer { kind: "assets", blake3: "bb", size: 2 }
+    let sum = Mod.new("jei", "1", "both", [a.clone(), b.clone()]).sum
+    assert sum == Mod.new("other", "2", "client", [a.clone(), b.clone()]).sum
+    assert sum != Mod.new("jei", "1", "both", [b.clone(), a.clone()]).sum
+    assert sum != Mod.new("jei", "1", "both", [a.clone()]).sum
+    assert sum != Mod.new("jei", "1", "both", [a.clone(), Layer { size: 3, ..b.clone() }]).sum
+}
+
+test "a side the registry does not say counts as both" {
+    assert Mod.new("jei", "1", "", []).side is .Both && Mod.new("jei", "1", "Client", []).side is .Both
+    assert Mod.new("jei", "1", "client", []).side is .Client && Mod.new("jei", "1", "server", []).side is .Server
+}
+
+test "a pack of a hundred mods is under 6 KB, and the largest there can be is still read" {
+    assert pack_of(many(10))?.signed.len() < 700
+    assert pack_of(many(100))?.signed.len() < 6_000
+    assert pack_of(many(1_000))?.signed.len() < 60_000
+    let long = "a23456789b123456789c123456789d123456789e123456789f123456789g"
+    let p = Pack.new(key_of(7u8), [9; 16], "${long}abcd", "${long}abcd", [mod_of("${long}${1_000 + i}", "${long}${1_000 + i}") for i in 0..MODS])?
+    assert Pack.read(p.signed)?.mods.len() == MODS && p.signed.len() == PACK_MAX
+}
+
+test "what breaks a rule is not signed in the first place" {
+    let long = "a2345678901234567890123456789012345678901234567890123456789012345"
+    assert (try pack_of([mod_of("jei", "1"), mod_of("jei", "2")])).is_err()
+    assert (try pack_of(many(MODS + 1))).is_err()
+    for bad in ["", "a b", "a/b", "é", "a\nb", long.clone(), "$long$long$long$long$long"] {
+        assert (try pack_of([mod_of(bad, "1")])).is_err()
+        assert (try pack_of([mod_of("jei", bad)])).is_err()
+        assert (try Pack.new(key_of(7u8), [9; 16], "x", bad, [])).is_err()
+    }
+    for bad in ["", "a\nb", long] { assert (try Pack.new(key_of(7u8), [9; 16], bad, "26.4.1", [])).is_err() }
+}
+
+test "no shortened, lengthened or changed pack is read" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let p = pack_of(many(3 + seed))?
+    for n in 0..p.signed.len() { assert (try Pack.read(p.signed.view_of()[0..n])).is_err() }
+    for at in 0..p.signed.len() {
+        let bad = p.signed.clone()
+        bad[at] = bad[at] ^ (1 << rng.below(8)).to_u8()
+        assert (try Pack.read(bad)).is_err()
+    }
+    let more = p.signed.clone()
+    more.push(0u8)
+    assert (try Pack.read(more)).is_err()
+}
+
+/// An owner can sign anything at all, so the reading has to stand on its own.
+test "a signed mess is refused, or is a pack that could have been signed honestly" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let p = pack_of(many(4))?
+    let read: u64 = 0
+    for _ in 0..400 {
+        let body = p.signed.view_of()[0..p.signed.len() - SIGNATURE].to_vec()
+        for _ in 0..1 + rng.below(3) {
+            let at = 35 + rng.below(body.len() - 35)
+            body[at] = if rng.below(2) == 0 { rng.below(256).to_u8() } else { [0u8, 1u8, 64u8, 255u8][rng.below(4)] }
+        }
+        if rng.below(4) == 0 { body.truncate(35 + rng.below(body.len() - 35)) }
+        body.push_bytes(std.crypto.ed25519_sign_bytes(key_of(7u8), body))
+        let .Ok(q) = try Pack.read(body) else { continue }
+        read += 1
+        assert sign(key_of(7u8), q.id, q.revision, q.before, q.name, q.game, q.mods.clone())?.signed == body
+    }
+    assert read > 0 && read < 400
+}
+
+test "a revision names the one before it, and no change makes none" {
+    let p = pack_of(many(3))?
+    let q = p.next(key_of(7u8), p.name, p.game, many(4))? ?? fail Refused {}
+    assert q.revision == 2 && q.before == p.hash && q.id == p.id
+    assert q.next(key_of(7u8), q.name, q.game, many(4))? is .None
+    assert q.next(key_of(7u8), "Another name", q.game, many(4))? is .Some(_)
+}

@@ -1,0 +1,167 @@
+/// The pack that everyone follows, as its owner signs it.
+///
+///     'M', 'P', 1 | owner, 32 | pack, 16 | revision, u64 | hash of the one before, 32
+///     | name | game | how many, u16 | for each mod, by id: id | version | side, u8 | sum, 32
+///     | signature, 64
+///
+/// A text is a byte of length and that many bytes, and numbers are small end first. There is one way
+/// to write a pack, so equal packs are equal bytes and one hash names them. It holds no names of
+/// mods, no sizes and no permissions: whoever follows it asks the registry for those, and so never
+/// has to take the owner's word.
+namespace together
+
+/// Not something we can take: broken, forged or beyond a limit. Which one is not said.
+@derive(Copy) pub struct Refused {}
+
+/// Mods in a pack, the most Marrow's own store takes.
+pub const MODS: u64 = 1_023
+/// The longest name, id or version, in bytes.
+pub const TEXT: u64 = 64
+const MARK: [u8; 3] = b"MP\x01"
+const SIGNATURE: u64 = 64
+/// The largest pack those allow.
+pub const PACK_MAX: u64 = 93 + 2 * (1 + TEXT) + MODS * (2 * (1 + TEXT) + 33) + SIGNATURE
+
+/// One file of a mod as the registry pins it, its digest in hex.
+pub struct Layer { pub kind: str, pub blake3: str, pub size: u64 }
+
+/// Whose game needs a mod. Marrow turns away a player whose `Both` mods are not exactly the host's.
+@derive(Copy, Eq, Show) pub enum Side { Both, Client, Server }
+
+/// One version of a mod. `sum` stands for all of its layers.
+@derive(Eq, Show) pub struct Mod { pub id: str, pub version: str, pub side: Side, pub sum: [u8; 32] }
+
+/// `side` as the registry writes it, where anything unknown counts as both, and `layers` in its order.
+/// A published version never changes, so everybody who asks gets the same sum.
+pub fn Mod.new(id: str, version: str, side: str, layers: Vec<Layer>) -> Mod {
+    let h = std.hash.Blake3.derive_key("marrow together 1 mod")
+    for l in layers { h.update(std.bytes.of_str("${l.kind} ${l.blake3} ${l.size}\n")) }
+    Mod { id: id.clone(), version: version.clone(), side: match side { "client" => .Client, "server" => .Server, _ => .Both }, sum: h.finish() }
+}
+
+/// The very same files. The registry may still correct a side after a version is out.
+fn Mod.matches(m: Mod, o: Mod) -> bool { m.version == o.version && m.sum == o.sum }
+
+pub struct Pack {
+    /// The key its owner signs with, which is not the one they are met by.
+    pub owner: [u8; 32]
+    pub id: [u8; 16]
+    /// Counts from 1.
+    pub revision: u64
+    /// The hash of the revision before, or zeros.
+    pub before: [u8; 32]
+    pub name: str
+    /// The Minecraft it is for.
+    pub game: str
+    /// By id.
+    pub mods: Vec<Mod>
+    pub hash: [u8; 32]
+    /// All of it as it travels and as it is kept.
+    pub signed: Vec<u8>
+}
+
+/// The first revision. `key` is the owner's secret and `id` is 16 random bytes.
+pub fn Pack.new(key: [u8; 32], id: [u8; 16], name: str, game: str, move mods: Vec<Mod>) -> Pack fails { Refused } {
+    sign(key, id, 1, [0; 32], name, game, move mods)?
+}
+
+/// The revision after `p`, or nothing if it would say the same.
+pub fn Pack.next(p: Pack, key: [u8; 32], name: str, game: str, move mods: Vec<Mod>) -> Option<Pack> fails { Refused } {
+    let n = sign(key, p.id, p.revision + 1, p.hash, name, game, move mods)?
+    if n.name == p.name && n.plays_like(p) { .None } else { .Some(move n) }
+}
+
+/// Whether the game is made of the same things with either.
+fn Pack.plays_like(p: Pack, q: Pack) -> bool { p.game == q.game && p.mods == q.mods }
+
+pub fn Pack.find(p: Pack, id: str) -> Option<u64> { (try p.mods.view_of().binary_search_by({ m => m.id.cmp(id) })).ok() }
+
+priv fn sign(key: [u8; 32], id: [u8; 16], revision: u64, before: [u8; 32], name: str, game: str, move mods: Vec<Mod>) -> Pack fails { Refused } {
+    if mods.len() > MODS { fail Refused {} }
+    mods.sort_by { a, b => a.id.cmp(b.id) }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(MARK)
+    out.push_bytes(std.crypto.ed25519_public(key))
+    out.push_bytes(id)
+    out.push_u64_le(revision)
+    out.push_bytes(before)
+    push_text(mut out, name)
+    push_text(mut out, game)
+    out.push_u16_le(mods.len().to_u16())
+    for m in mods {
+        push_text(mut out, m.id)
+        push_text(mut out, m.version)
+        out.push_byte(match m.side { .Both => 0u8, .Client => 1u8, .Server => 2u8 })
+        out.push_bytes(m.sum)
+    }
+    out.push_bytes(std.crypto.ed25519_sign_bytes(key, out))
+    // Reading it back holds the owner to the rules everybody else will.
+    Pack.read(out)?
+}
+
+/// Reads a pack that anybody may have made. All of it holds, or none of it is given.
+pub fn Pack.read(signed: [u8]) -> Pack fails { Refused } {
+    if signed.len() < SIGNATURE || signed.len() > PACK_MAX { fail Refused {} }
+    let body = signed[0..signed.len() - SIGNATURE]
+    let r = std.bytes.Reader.new(body)
+    let mark: [u8; 3] = [0; 3]
+    let owner: [u8; 32] = [0; 32]
+    fill(mut r, mut mark)?
+    fill(mut r, mut owner)?
+    if mark != MARK || std.crypto.ed25519_verify_bytes(owner, body, signed[body.len()..]) is .Invalid { fail Refused {} }
+
+    let id: [u8; 16] = [0; 16]
+    let before: [u8; 32] = [0; 32]
+    fill(mut r, mut id)?
+    let revision = r.u64_le() ?? fail Refused {}
+    fill(mut r, mut before)?
+    let none: [u8; 32] = [0; 32]
+    if revision == 0 || (revision == 1) != (before == none) { fail Refused {} }
+    let name = take_text(mut r)?
+    let game = take_text(mut r)?
+    let count = r.u16_le() ?? fail Refused {}
+    if name.is_empty() || !is_plain(game) || count > MODS { fail Refused {} }
+    let mods: Vec<Mod> = []
+    for i in 0..count.to_u64() {
+        let m = Mod { id: take_text(mut r)?, version: take_text(mut r)?, side: take_side(mut r)?, sum: [0; 32] }
+        fill(mut r, mut m.sum)?
+        if !is_plain(m.id) || !is_plain(m.version) { fail Refused {} }
+        // In order and each once, or two packs could mean the same and differ.
+        if i > 0 && !(mods[i - 1].id.cmp(m.id) is .Less) { fail Refused {} }
+        mods.push(move m)
+    }
+    if !r.is_empty() { fail Refused {} }
+    Pack { owner, id, revision, before, name, game, mods, hash: std.hash.blake3(body), signed: signed.to_vec() }
+}
+
+/// One that is too long is marked so, and then nobody reads it.
+fn push_text(mut out: std.bytes.Bytes, text: str) {
+    out.push_byte(std.num.min(text.len(), 255).to_u8())
+    out.push_str(text)
+}
+
+/// A text without control characters.
+fn take_text(mut r: std.bytes.Reader) -> str fails { Refused } {
+    let len = r.u8() ?? fail Refused {}
+    if len > TEXT { fail Refused {} }
+    let bytes = r.take(len.to_u64()) ?? fail Refused {}
+    if bytes.any({ b => b < ' ' || b == 127u8 }) { fail Refused {} }
+    std.bytes.to_str(bytes) ?? fail Refused {}
+}
+
+priv fn take_side(mut r: std.bytes.Reader) -> Side fails { Refused } {
+    match r.u8() { .Some(0) => .Both, .Some(1) => .Client, .Some(2) => .Server, _ => fail Refused {} }
+}
+
+fn fill(mut r: std.bytes.Reader, mut out: [u8]) fails { Refused } {
+    let _ = std.slice.copy_bytes(mut out, r.take(out.len()) ?? fail Refused {})
+}
+
+/// What an id or a version is made of. The store holds them to more before one becomes a file.
+fn is_plain(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '.' && b != '+' { return false }
+    }
+    !text.is_empty()
+}
