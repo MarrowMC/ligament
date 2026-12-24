@@ -28,7 +28,7 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Ra
     let hosts = std.sys.Env.arg(0) == .Some("host")
     let a = read_args() ?? Asked {}
     if a.relay is .None || (!hosts && a.link is .None) {
-        std.sys.Stdio.eprintln(USAGE)
+        say(USAGE)
         return 2
     }
     let answers = std.sync.Channel.new<bool>(4)
@@ -62,7 +62,7 @@ priv fn read_args() -> Option<Asked> needs { std.sys.Env, std.sys.Stdio } {
         if flag == "--always-relay" { a.hidden = true; continue }
         if !flag.starts_with("--") {
             a.link = reach.Invite.parse(flag)
-            if a.link is .None { std.sys.Stdio.eprintln("That link is not whole. Copy all of it and try again.\n") }
+            if a.link is .None { say("That link is not whole. Copy all of it and try again.\n") }
             continue
         }
         let value = std.sys.Env.arg(i) ?? return .None

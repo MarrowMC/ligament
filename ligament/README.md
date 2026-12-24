@@ -10,8 +10,8 @@ Install Blood 0.0.21. On Windows it also needs the Visual Studio Build Tools wit
 the repository:
 
 ```sh
-blood build ligament.main --release --opt s -o ligament      # ligament.exe on Windows
-blood build relay.main --release --opt s -o relay
+blood build ligament.main --release --opt s -o out/ligament      # out/ligament.exe on Windows
+blood build relay.main --release --opt s -o out/relay
 ```
 
 ## Use it
@@ -19,19 +19,19 @@ blood build relay.main --release --opt s -o relay
 There is no public relay yet, so someone has to run one that both of you can reach, and both have to say where:
 
 ```sh
-./relay --port 4433
+./out/relay --port 4433
 ```
 
 Open your world to LAN in Minecraft, which shows you a port, and give it here:
 
 ```sh
-./ligament host --port 54321 --relay 192.0.2.1:4433
+./out/ligament host --port 54321 --relay 192.0.2.1:4433
 ```
 
 It prints a link. Your friend runs this, and is told what to type in Minecraft:
 
 ```sh
-./ligament join "https://marrowmc.com/join#..." --relay 192.0.2.1:4433
+./out/ligament join "https://marrowmc.com/join#..." --relay 192.0.2.1:4433
 ```
 
 You are asked before anyone new comes in. Whoever you let in once is not asked about again.

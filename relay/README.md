@@ -11,8 +11,8 @@ friends. The relay cannot read it, but it does see their addresses, when they pl
 With Blood 0.0.21, from the top of the repository:
 
 ```sh
-blood build relay.main --release --opt s -o relay      # relay.exe on Windows
-./relay --port 4433
+blood build relay.main --release --opt s -o out/relay      # out/relay.exe on Windows
+./out/relay --port 4433
 ```
 
 | | |
@@ -42,11 +42,13 @@ The packets are at the top of `reach/road.blood`.
 | Rooms and links for one address | 64, and new ones at 2 a second after a first 32 |
 | Addresses that hold something | 65,536 |
 | Silence | 50 seconds ends a room or a link |
-| Memory | @MEM@ |
+| Memory | A link is 56 bytes. With all its tables, a room takes about 400 bytes, 680 with one link and 1,350 with eight |
 
 ## Measured
 
-On one Windows 11 PC, over loopback, with the relay, both friends and the test program sharing it: @SPEED@
+On one Windows 11 PC, over loopback, with the relay, both friends and the test program sharing it: 200 MB went
+through at 27 to 70 MB/s, which was 27,000 to 75,000 packets carried in a second at 43 to 82% of one core. The
+part without the socket takes 25 ns for a packet.
 
 A Linux build was compiled but never linked or run.
 

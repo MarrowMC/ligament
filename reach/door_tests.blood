@@ -126,6 +126,23 @@ test "an invite that is over, taken back or used while someone waited lets nobod
     assert s.is_in(a) && s.guests[b].node.over == .Some(.BadInvite)
 }
 
+test "what is remembered has an end, and a device that was shut out is not what is forgotten" {
+    let s = street(8)
+    let first = s.host.invite(Terms { ask_first: false })
+    for _ in 0..INVITES { let _ = s.host.invite(Terms { ask_first: false }) }
+    assert s.host.door.invites.len() == INVITES
+    let late = s.host.door.invites[INVITES - 1].clone()
+    for i in 0..DEVICES {
+        let who: [u8; 32] = [6; 32]
+        who[0] = i.to_u8()
+        s.host.door.devices.push(Device { who, secret: who, blocked: i == 0 })
+    }
+    let (a, b) = (s.dial(ADA, late, 1), s.dial(BOB, first, 1))
+    s.run(2)
+    assert s.is_in(a) && s.guests[b].node.over == .Some(.BadInvite)
+    assert s.host.door.devices.len() == DEVICES && s.host.door.devices[0].blocked && s.host.door.devices[1].who[0] == 2
+}
+
 test "a recording of everything a friend sent lets nobody in and changes nothing" {
     let s = street(4)
     let g = s.dial(ADA, s.host.invite(Terms { one_use: false, ask_first: false }), 1)

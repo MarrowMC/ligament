@@ -32,8 +32,8 @@ What happened is in `node.events`, who waits for a yes or no in `door.knocks`, a
 - **A stranger** costs the host one hash. No state is kept for them, and no answer is larger than what they sent.
 - **A friend you connect to directly learns your internet address**, and the ones you have at home. They are told
   by you, sealed, and only after they were let in. With `hidden` nothing goes directly, and they are not told.
-- **A friend who means harm** can end their own session. They can have us hold up to 42 MiB with seven of them, or
-  send at most two small packets a second to addresses that they name, after a first 15.
+- **A friend who means harm** can end their own session. Seven of them can have us hold up to 42 MiB. One can
+  have us look for them at addresses that are not theirs, two new ones a second after a first 15.
 
 ## Limits
 
@@ -46,6 +46,10 @@ What happened is in `node.events`, who waits for a yes or no in `door.knocks`, a
 | A direct way that is dead | Noticed after 3 seconds. The relay has it from there and nothing is lost |
 | A friend who is gone without a goodbye | Missed after 30 seconds |
 | Added to a carried packet | 5 bytes |
+
+Between two programs on one Windows 11 PC, a small message went there and back through the tunnel in 1.5 to 2.1 ms,
+against 0.3 to 0.5 ms without it, and 200 MB at 40 to 54 MB/s on the direct way. Much of the added time is Windows,
+which ends a short sleep half a ms late.
 
 Not here: IPv6 between friends (the formats have room for it), asking the router for a port, TCP where UDP is
 blocked, and packets larger than 1,200 bytes. Two routers that use a new port for each address, or one of them

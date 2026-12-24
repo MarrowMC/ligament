@@ -1,5 +1,5 @@
 Package {
     name: "ligament"
-    deps: [Dep { name: "reach", caps: [.Net, .Clock, .Random] }, Dep { name: "wire" }]
+    deps: [Dep { name: "reach", caps: [.Net, .Clock, .Random] }]
     caps: [.Net, .Clock, .Random, .Stdio, .Env, .Fs, .Process, .Scheduler]
 }
