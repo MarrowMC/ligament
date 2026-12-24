@@ -176,6 +176,9 @@ test "another revision while they fetch is asked about, and the old click does n
     let c = offered(p) ?? fail Refused {}
     assert c.added.len() == 2
     assert press(mut p, NOW)
+    // The first files are done only now, and they are not what the second click was for.
+    p.g.ready(shown.hash, NOW)
+    assert p.g.stage(NOW) is .Get
     work(mut p, NOW)
     assert p.g.stage(NOW) is .Wait
 }
@@ -240,6 +243,35 @@ test "a split stops a friend who plays, until they settle it" {
     assert press(mut p, NOW)
     work(mut p, NOW)
     assert p.g.stage(NOW) is .Play && p.game == old.pack.mods
+}
+
+test "a split is over if the owner is back where the friend last saw them" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(13))
+    assert playing(mut h, mut p, mut rng, NOW)
+    let other = Host { pack: h.pack.clone() }
+    assert publish(mut h, 4)? && talk(mut h, mut p, mut rng, 50, NOW) && publish(mut other, 5)?
+    cut(mut p, NOW)
+    p.g.meet()
+    assert talk(mut other, mut p, mut rng, 50, NOW) && p.g.stage(NOW) is .Split
+    cut(mut p, NOW)
+    p.g.meet()
+    assert talk(mut h, mut p, mut rng, 50, NOW) && p.g.stage(NOW) is .Offer
+    p.g.settle()
+    assert press(mut p, NOW)
+    work(mut p, NOW)
+    assert talk(mut h, mut p, mut rng, 50, NOW) && p.line.is_ready(h)
+}
+
+test "wishes that came true do not count against a friend" {
+    let (h, p, rng) = (host_of(0)?, player("Sam"), std.rand.seeded(14))
+    let mods: Vec<Mod> = []
+    for i in 0..3 * ASKS {
+        assert p.g.suggest("wish-$i", "") && talk(mut h, mut p, mut rng, 50, NOW)
+        h.take("wish-$i")
+        mods.push(mod_of("wish-$i", "1.0.0"))
+        assert talk(mut h, mut p, mut rng, 50, NOW) && put_out(mut h, "26.4.1", mods.clone())?
+        assert talk(mut h, mut p, mut rng, 50, NOW) && p.g.wishes.is_empty()
+    }
 }
 
 test "suggestions of several friends are one, and are answered once" {
@@ -408,7 +440,15 @@ test "every friend ends at the owner's pack, with their own mods, and never by a
         if !p.g.linked { p.g.meet() }
         assert talk(mut h, mut p, mut rng, 700, now)
         p.g.settle()
-        assert press(mut p, now)
+        if !press(mut p, now) {
+            // Only an owner who is back on an older Minecraft cannot be followed on. One leaves and joins anew.
+            let c = offered(p) ?? fail Refused {}
+            assert c.too_old && c.lost.is_empty()
+            cut(mut p, now)
+            p.g = Guest.new(p.g.name, .None)
+            p.g.meet()
+            assert talk(mut h, mut p, mut rng, 700, now) && press(mut p, now)
+        }
         work(mut p, now)
         assert p.g.stage(now) is .Play && p.game.view_of()[0..h.pack.mods.len()] == h.pack.mods.view_of()
         assert talk(mut h, mut p, mut rng, 700, now) && p.line.is_ready(h)

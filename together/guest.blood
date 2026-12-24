@@ -116,6 +116,10 @@ pub fn Guest.meet(mut g: Guest) {
     g.inbox = Inbox.new()
     g.wishes.retain { w => !(w.answer is .No) }
     for w in mut g.wishes { w.told = false }
+    // The owner may have come back to what was seen before the split, and says so if they have not.
+    let .Some(f) = g.follow.take() else { return }
+    f.split = .None
+    g.follow = .Some(move f)
 }
 
 /// The stream is gone. If they were in the world they still want to be, for a while.
