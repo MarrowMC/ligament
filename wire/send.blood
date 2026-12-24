@@ -25,6 +25,7 @@ pub fn Session.send(mut s: Session, mut out: std.bytes.Bytes, now: u64) -> bool 
 priv fn Session.send_one(mut s: Session, next: Option<u64>, word: Option<u64>, ping: bool, mut out: std.bytes.Bytes, now: u64) {
     if ping && s.first == s.count { s.rest() }
     let p = Sent { at: now, live: ping }
+    if s.held_len > 0 { s.flush_held() }
     let plain = std.mem.take(mut s.scratch)
     if plain.len() < PLAIN_MAX { grow_scratch(mut plain) }
     {

@@ -73,6 +73,10 @@ pub struct Session {
     byes: u64 = BYES
     /// Frames before they are sealed or after they are opened.
     scratch: std.bytes.Bytes
+    /// Unread bytes of the last in-order DATA frame still sitting in `scratch`.
+    held_id: u16 = 0
+    held_off: u16 = 0
+    held_len: u16 = 0
 }
 
 /// `theirs` is the number the other side gave this session in the handshake.
@@ -105,7 +109,16 @@ pub fn Session.finish(mut s: Session, id: u16) { if s.find(id) is .Some(i) { s.s
 /// Adds up to `max` bytes that arrived to `out` and says how many.
 pub fn Session.read(mut s: Session, id: u16, mut out: std.bytes.Bytes, max: u64) -> u64 {
     let i = s.find(id) ?? return 0
-    let n = s.streams[i].read(mut out, max)
+    let n: u64 = 0
+    if s.held_len > 0 && s.held_id == id && max > 0 {
+        n = std.num.min(s.held_len.to_u64(), max)
+        let off = s.held_off.to_u64()
+        out.push_bytes(s.scratch.view_range(off, off + n))
+        s.held_off += n.to_u16()
+        s.held_len -= n.to_u16()
+        s.streams[i].consume(n)
+    }
+    if n < max && s.streams[i].ready() > 0 { n += s.streams[i].read(mut out, max - n) }
     if s.streams[i].over() { s.remove(i) }
     n
 }
@@ -114,6 +127,7 @@ pub fn Session.read(mut s: Session, id: u16, mut out: std.bytes.Bytes, max: u64)
 /// until this is called.
 pub fn Session.drop(mut s: Session, id: u16) {
     let i = s.find(id) ?? return
+    if s.held_len > 0 && s.held_id == id { s.held_len = 0 }
     if s.streams[i].given_up is .ByThem { s.remove(i) } else { s.streams[i] = Stream { id, given_up: GivenUp.ByUs, word: DROP } }
 }
 
@@ -157,7 +171,24 @@ pub fn Session.delay(s: Session) -> u64 { s.pace.srtt }
 pub fn Session.moved(mut s: Session, now: u64) { s.pace.forget(now) }
 
 @cold
-fn Session.remove(mut s: Session, i: u64) { let _ = s.streams.remove(i) ?? return }
+fn Session.flush_held(mut s: Session) {
+    let len = s.held_len.to_u64()
+    s.held_len = 0
+    if s.find(s.held_id) is .Some(i) {
+        let base = s.streams[i].in_.base
+        let off = s.held_off.to_u64()
+        let buf = std.mem.take(mut s.scratch)
+        s.streams[i].in_.hold(base + len)
+        s.streams[i].in_.put(base, buf.view_range(off, off + len))
+        s.scratch = move buf
+    }
+}
+
+@cold
+fn Session.remove(mut s: Session, i: u64) {
+    if s.held_len > 0 && s.held_id == s.streams[i].id { s.held_len = 0 }
+    let _ = s.streams.remove(i) ?? return
+}
 
 @cold
 fn Session.over(mut s: Session) {
@@ -168,6 +199,7 @@ fn Session.over(mut s: Session) {
 /// Gives back the memory that only a busy stretch needed, once no packet is on its way.
 @cold
 fn Session.rest(mut s: Session) {
+    if s.held_len > 0 { s.flush_held() }
     s.flight = []
     s.scratch = std.bytes.Bytes.new()
     for t in mut s.streams {

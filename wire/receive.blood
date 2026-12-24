@@ -20,6 +20,7 @@ pub fn Session.receive(mut s: Session, datagram: [u8], now: u64) -> bool {
     let number = std.bytes.load_u64_le(datagram, 8)
     let top = s.seen.top()
     if number >= PLACE_MAX || number < s.floor || (number < top && s.seen.has(number)) { return false }
+    if s.held_len > 0 { s.flush_held() }
     let clear = std.mem.take(mut s.scratch)
     if clear.len() < PLAIN_MAX { grow_scratch(mut clear) }
     let plain_len = len - HEAD - TAG
@@ -98,6 +99,15 @@ priv fn Session.on_data(mut s: Session, mut r: Reader, frames: [u8], end: bool) 
     let from = r.at
     r.at += len
     let i = s.about(mut r, id) ?? return
+    if r.at == frames.len() && s.held_len == 0 && len > 0 && at == s.streams[i].in_.base && s.streams[i].got.spans.is_empty() {
+        r.fate = s.streams[i].arrive_held(at, len, end)
+        if r.fate is .Taken && !(s.streams[i].given_up is .ByUs) {
+            s.held_id = id
+            s.held_off = from.to_u16()
+            s.held_len = len.to_u16()
+        }
+        return
+    }
     r.fate = s.streams[i].arrive(at, frames[from..r.at], end)
     if s.streams[i].over() { s.remove(i) }
 }
