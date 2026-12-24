@@ -1,0 +1,80 @@
+/// What an owner and a friend say to each other over one ordered stream, whatever carries it:
+///
+///     kind, u8 | length, u32 | body
+///
+/// | From   | Kind       | Body                                                       |
+/// | ------ | ---------- | ---------------------------------------------------------- |
+/// | Friend | 1, hello   | 1, their name, the hash of the newest pack they know or 0s |
+/// | Friend | 2, have    | the hash of the pack their game is made of                 |
+/// | Friend | 3, ask     | a mod's id, and its version or nothing                     |
+/// | Owner  | 4, pack    | the pack as it was signed                                  |
+/// | Owner  | 5, world   | 0 closed, 1 on its way, 2 open                             |
+/// | Owner  | 6, answer  | a mod's id, 0 no or 1 yes                                  |
+///
+/// Neither side keeps a queue. Each knows what the other was last told and says what is different
+/// now, one message at a time. So a slow friend costs no memory, and one who was away hears of three
+/// revisions as one.
+namespace together
+
+const HELLO: u8 = 1u8
+const HAVE: u8 = 2u8
+const ASK: u8 = 3u8
+const PACK: u8 = 4u8
+const WORLD: u8 = 5u8
+const ANSWER: u8 = 6u8
+
+const HEAD: u64 = 5
+const FORMAT: u8 = 1u8
+/// Suggestions of one friend that wait for an answer.
+pub const ASKS: u64 = 8
+
+/// The owner's world, as far as joining it goes.
+@derive(Copy, Eq, Show) pub enum World {
+    Closed
+    /// It starts, or starts again, and will soon be open.
+    Coming
+    Open
+}
+
+@derive(Copy, Eq, Show) pub enum Answer { Waiting, Yes, No }
+
+/// A mod a friend would like, at a version or at the newest.
+pub struct Wish {
+    pub id: str
+    pub version: str
+    pub answer: Answer = .Waiting
+    /// The other side has been told how it stands.
+    told: bool = false
+}
+
+/// Whether the pack already does what was wished.
+fn Pack.grants(p: Pack, id: str, version: str) -> bool {
+    if p.find(id) is .Some(i) { !(rank(p.mods[i].version, version) is .Less) } else { false }
+}
+
+/// Bytes that have arrived, until they are whole messages.
+pub struct Inbox { bytes: std.bytes.Bytes, at: u64 = 0 }
+
+fn Inbox.new() -> Inbox { Inbox { bytes: std.bytes.Bytes.new() } }
+
+/// The next whole message, its kind first. A length is believed only as far as its kind can go.
+fn Inbox.message(mut i: Inbox) -> Option<(u8, Vec<u8>)> fails { Refused } {
+    let r = std.bytes.Reader.new(i.bytes.view_of()[i.at..])
+    let kind = r.u8() ?? 0u8
+    let len = (r.u32_le() ?? 0u32).to_u64()
+    if len > (if kind == PACK { PACK_MAX } else { 1 + 2 * (1 + TEXT) }) { fail Refused {} }
+    if i.bytes.len() - i.at < HEAD + len {
+        i.bytes.consume(i.at)
+        i.at = 0
+        return .None
+    }
+    let from = i.at + HEAD
+    i.at = from + len
+    .Some((kind, i.bytes.view_of()[from..i.at].to_vec()))
+}
+
+priv fn say(mut out: std.bytes.Bytes, kind: u8, body: [u8]) {
+    out.push_byte(kind)
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body)
+}

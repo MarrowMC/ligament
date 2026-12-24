@@ -1,0 +1,540 @@
+/// An owner and friends, each launcher played by a few lines that do what `Stage` says. What travels
+/// is cut into pieces of any size, and everything happens again for the same seed.
+namespace together
+
+const NOW: u64 = 1_000 * SECOND
+
+/// A friend and their launcher.
+priv struct Player {
+    g: Guest
+    line: Line = Line.new()
+    mine: Mine = Mine {}
+    /// What the game was last started with, and how often it was.
+    game: Vec<Mod> = []
+    starts: u64 = 0
+    /// How often mods were swapped into it, and whether that was always possible.
+    swaps: u64 = 0
+    fair: bool = true
+    presses: u64 = 0
+    /// Packs they said yes to.
+    yes: Vec<Pack> = []
+}
+
+priv fn player(name: str) -> Player {
+    let g = Guest.new(name, .None)
+    g.meet()
+    Player { g: move g }
+}
+
+/// Carries everything there is to say both ways, in pieces of up to `most` bytes.
+priv fn talk(mut h: Host, mut p: Player, mut rng: std.rand.Rng, most: u64, now: u64) -> bool {
+    loop {
+        let (up, down) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        while p.g.send(mut up) {}
+        let at: u64 = 0
+        while at < up.len() {
+            let n = std.num.min(1 + rng.below(most), up.len() - at)
+            if !p.line.receive(mut h, up.view_of()[at..at + n]) { return false }
+            at += n
+        }
+        while p.line.send(h, mut down) {}
+        if up.is_empty() && down.is_empty() { return true }
+        at = 0
+        while at < down.len() {
+            let n = std.num.min(1 + rng.below(most), down.len() - at)
+            if !p.g.receive(down.view_of()[at..at + n], now) { return false }
+            at += n
+        }
+    }
+}
+
+priv fn cut(mut p: Player, now: u64) {
+    p.g.lost(now)
+    p.line = Line.new()
+}
+
+priv fn offered(p: Player) -> Option<Change> {
+    let f = p.g.follow?
+    .Some(f.change(p.mine, facts_of(f.seen)))
+}
+
+/// The player's own click.
+priv fn press(mut p: Player, now: u64) -> bool {
+    let c = offered(p) ?? return false
+    p.presses += 1
+    if !p.g.press(c, now) { return false }
+    if p.g.follow is .Some(f) { p.yes.push(f.seen.clone()) }
+    true
+}
+
+/// What a launcher does without being told by anybody.
+priv fn work(mut p: Player, now: u64) {
+    loop {
+        match p.g.stage(now) {
+            .Get => {
+                let .Some(f) = p.g.follow else { return }
+                let hash = f.seen.hash
+                p.g.ready(hash, now)
+            }
+            .Join => {
+                let .Some(f) = p.g.follow else { return }
+                p.game = f.mods(p.mine.extras)
+                p.starts += 1
+                p.g.joined()
+            }
+            .Swap => {
+                let .Some(f) = p.g.follow else { return }
+                let game = f.mods(p.mine.extras)
+                p.fair = p.fair && p.g.world is .Open && game.all({ m => p.game.contains(m) || is_live(m) })
+                    && p.game.all({ m => game.any({ n => n.id == m.id }) })
+                p.game = move game
+                p.swaps += 1
+                p.g.joined()
+            }
+            .Meeting | .Offer | .Behind | .Wait | .Play | .Split => return
+        }
+    }
+}
+
+priv fn host_of(n: u64) -> Host fails { Refused } { Host { pack: pack_of(many(n))? } }
+
+/// The owner's click. False if there is nothing new to put out.
+priv fn put_out(mut h: Host, game: str, move mods: Vec<Mod>) -> bool fails { Refused } {
+    let .Some(p) = h.pack.next(key_of(7u8), "Alex's pack", game, move mods)? else { return false }
+    let c = Follow { seen: p.clone(), have: .Some(h.pack.clone()) }.change(Mine {}, facts_of(p))
+    h.publish(p, c)
+}
+
+priv fn publish(mut h: Host, n: u64) -> bool fails { Refused } { put_out(mut h, "26.4.1", many(n))? }
+
+/// Alex hosts and Sam is in the world with the same mods.
+priv fn playing(mut h: Host, mut p: Player, mut rng: std.rand.Rng, now: u64) -> bool {
+    h.turn(.Open)
+    let fine = talk(mut h, mut p, mut rng, 100_000, now) && press(mut p, now)
+    work(mut p, now)
+    fine && talk(mut h, mut p, mut rng, 100_000, now) && p.g.stage(now) is .Play
+}
+
+test "a friend meets the owner, clicks once and is in the world" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(1))
+    assert p.g.stage(NOW) is .Meeting
+    h.turn(.Open)
+    assert talk(mut h, mut p, mut rng, 1, NOW)
+    assert p.g.stage(NOW) is .Offer && p.line.name == "Sam" && !p.line.is_ready(h)
+    work(mut p, NOW)
+    // Nothing is fetched or started before the click.
+    assert p.starts == 0 && p.g.stage(NOW) is .Offer
+    assert press(mut p, NOW) && p.g.stage(NOW) is .Get
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Play && p.game == h.pack.mods && p.presses == 1
+    assert talk(mut h, mut p, mut rng, 1, NOW) && p.line.is_ready(h)
+}
+
+test "the owner adds a mod while they play: one click, one restart, the same world" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(2))
+    assert playing(mut h, mut p, mut rng, NOW)
+    assert publish(mut h, 4)? && h.world is .Coming
+    assert talk(mut h, mut p, mut rng, 50, NOW) && p.g.stage(NOW) is .Offer
+    assert press(mut p, NOW) && p.g.stage(NOW) is .Get
+    // The files arrive while the owner's game is still starting.
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Wait && p.starts == 1
+    h.turn(.Open)
+    assert talk(mut h, mut p, mut rng, 50, NOW)
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Play && p.starts == 2 && p.presses == 2 && p.game == h.pack.mods
+}
+
+/// The owner puts `mod` into the pack, and the friend hears of it.
+priv fn put_in(mut h: Host, mut p: Player, mut rng: std.rand.Rng, move mod: Mod) -> bool fails { Refused } {
+    let mods = h.pack.mods.clone()
+    mods.push(move mod)
+    put_out(mut h, "26.4.1", move mods)? && talk(mut h, mut p, mut rng, 50, NOW)
+}
+
+test "a change that needs no restart is one click too, and the world stays open" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(15))
+    assert playing(mut h, mut p, mut rng, NOW) && put_in(mut h, mut p, mut rng, mod_of("zoom", "1"))?
+    // Marrow's check at the door now differs for them, so they are told.
+    assert h.world is .Open && p.g.world is .Open && p.g.stage(NOW) is .Behind
+    assert p.g.without(NOW) == .Some("the world has this already: you may drop out of it, and can only come back with this")
+    work(mut p, NOW)
+    assert p.game.len() == 3 && !p.line.is_ready(h)
+    let c = offered(p) ?? fail Refused {}
+    assert p.g.button(c, true, { id => id.clone() }) == .Some("Add zoom") && press(mut p, NOW)
+    assert p.g.stage(NOW) is .Get
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Play && p.game == h.pack.mods && p.starts == 1 && p.swaps == 1 && p.presses == 2
+    assert talk(mut h, mut p, mut rng, 50, NOW) && p.line.is_ready(h)
+}
+
+test "a mod only their own game would need can be left for later" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(16))
+    assert playing(mut h, mut p, mut rng, NOW) && put_in(mut h, mut p, mut rng, client("zoom", "1"))?
+    assert p.g.stage(NOW) is .Offer && p.g.without(NOW) == .Some("you can play on without this")
+    // With blocks in the next one, the two are one change, and it restarts.
+    assert put_in(mut h, mut p, mut rng, mod_of("blocks", "1"))? && h.world is .Coming && p.g.without(NOW) is .None
+    h.turn(.Open)
+    assert talk(mut h, mut p, mut rng, 50, NOW)
+    let c = offered(p) ?? fail Refused {}
+    assert p.g.button(c, true, { id => id.clone() }) == .Some("Restart and join: adds blocks and zoom") && press(mut p, NOW)
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Play && p.starts == 2 && p.swaps == 0 && p.presses == 2
+}
+
+test "a live change the game does not take, or that comes too late for it, is a restart" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(17))
+    assert playing(mut h, mut p, mut rng, NOW) && put_in(mut h, mut p, mut rng, mod_of("zoom", "1"))? && press(mut p, NOW)
+    p.g.ready(h.pack.hash, NOW)
+    assert p.g.stage(NOW) is .Swap
+    p.g.rest()
+    let c = offered(p) ?? fail Refused {}
+    assert p.g.stage(NOW) is .Offer && p.g.button(c, true, { id => id.clone() }) == .Some("Restart and join")
+    // The world is gone while they fetch, so there is nothing left to swap into.
+    assert press(mut p, NOW)
+    work(mut p, NOW)
+    assert p.starts == 2 && put_in(mut h, mut p, mut rng, mod_of("zoom-more", "1"))? && press(mut p, NOW)
+    cut(mut p, NOW)
+    p.g.meet()
+    assert talk(mut h, mut p, mut rng, 50, NOW)
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Play && p.starts == 3 && p.swaps == 0 && p.game == h.pack.mods
+}
+
+test "what is live for the owner restarts a friend whose own mod was newer" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(18))
+    p.mine.extras.push(client("zoom", "2"))
+    assert playing(mut h, mut p, mut rng, NOW) && put_in(mut h, mut p, mut rng, mod_of("zoom", "1"))? && h.world is .Open
+    let c = offered(p) ?? fail Refused {}
+    assert p.g.button(c, true, { id => id.clone() }) == .Some("Restart and join: takes zoom back a version") && press(mut p, NOW)
+    p.g.ready(h.pack.hash, NOW)
+    assert p.g.stage(NOW) is .Join
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Play && p.starts == 2 && p.swaps == 0 && p.game == h.pack.mods
+}
+
+test "the owner only starts again, and the friend is back without a click" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(3))
+    assert playing(mut h, mut p, mut rng, NOW)
+    h.turn(.Coming)
+    assert !publish(mut h, 3)? && talk(mut h, mut p, mut rng, 50, NOW) && p.g.stage(NOW) is .Wait
+    h.turn(.Open)
+    assert talk(mut h, mut p, mut rng, 50, NOW)
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Play && p.starts == 2 && p.presses == 1
+    // The same if it went by too fast to be told in between.
+    h.turn(.Coming)
+    h.turn(.Open)
+    assert talk(mut h, mut p, mut rng, 50, NOW) && p.g.stage(NOW) is .Join
+}
+
+test "a friend who was away sees three revisions as one change" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(4))
+    assert playing(mut h, mut p, mut rng, NOW)
+    p.g.rest()
+    cut(mut p, NOW)
+    assert publish(mut h, 4)? && publish(mut h, 5)? && publish(mut h, 6)?
+    h.turn(.Open)
+    p.g.meet()
+    assert talk(mut h, mut p, mut rng, 50, NOW) && p.g.stage(NOW) is .Offer
+    let c = offered(p) ?? fail Refused {}
+    assert c.added.len() == 3 && p.g.button(c, false, { id => id.clone() }) == .Some("Join: adds create and 2 more")
+    assert press(mut p, NOW)
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Play && p.presses == 2 && p.game == h.pack.mods
+}
+
+test "another revision while they fetch is asked about, and the old click does not count for it" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(5))
+    assert playing(mut h, mut p, mut rng, NOW)
+    assert publish(mut h, 4)? && talk(mut h, mut p, mut rng, 50, NOW)
+    let shown = offered(p) ?? fail Refused {}
+    assert press(mut p, NOW) && p.g.stage(NOW) is .Get
+    assert publish(mut h, 5)? && talk(mut h, mut p, mut rng, 50, NOW)
+    assert p.g.stage(NOW) is .Offer
+    p.g.ready(shown.hash, NOW)
+    assert p.g.stage(NOW) is .Offer && !p.g.press(shown, NOW)
+    let c = offered(p) ?? fail Refused {}
+    assert c.added.len() == 2
+    assert press(mut p, NOW)
+    // The first files are done only now, and they are not what the second click was for.
+    p.g.ready(shown.hash, NOW)
+    assert p.g.stage(NOW) is .Get
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Wait
+}
+
+test "whoever does not press stays in the lobby, and can still come later with one click" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(6))
+    assert playing(mut h, mut p, mut rng, NOW)
+    assert publish(mut h, 4)?
+    h.turn(.Open)
+    assert talk(mut h, mut p, mut rng, 50, NOW)
+    for t in 0..100 { work(mut p, NOW + t * 60 * SECOND) }
+    let later = NOW + 6_000 * SECOND
+    assert p.starts == 1 && p.game.len() == 3 && p.g.stage(later) is .Offer && !p.line.is_ready(h)
+    assert press(mut p, later)
+    work(mut p, later)
+    assert p.g.stage(later) is .Play && p.presses == 2
+}
+
+test "an owner who vanishes is waited for a while, and no game opens by itself after that" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(7))
+    assert playing(mut h, mut p, mut rng, NOW)
+    cut(mut p, NOW)
+    assert p.g.stage(NOW) is .Wait && p.g.stage(NOW + PATIENCE) is .Offer
+    let soon = NOW + 60 * SECOND
+    p.g.meet()
+    assert talk(mut h, mut p, mut rng, 50, soon) && p.g.stage(soon) is .Join
+    work(mut p, soon)
+    cut(mut p, soon)
+    let late = soon + PATIENCE
+    p.g.meet()
+    assert talk(mut h, mut p, mut rng, 50, late) && p.g.stage(late) is .Offer
+    let c = offered(p) ?? fail Refused {}
+    assert p.g.button(c, false, { id => id.clone() }) == .Some("Join")
+}
+
+test "a world that closed for good starts nobody's game, and neither does a player who left" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(8))
+    assert playing(mut h, mut p, mut rng, NOW)
+    h.turn(.Closed)
+    assert talk(mut h, mut p, mut rng, 50, NOW) && p.g.stage(NOW) is .Offer
+    h.turn(.Open)
+    assert talk(mut h, mut p, mut rng, 50, NOW) && p.g.stage(NOW) is .Offer
+    assert press(mut p, NOW) && p.g.stage(NOW) is .Join
+    p.g.joined()
+    p.g.rest()
+    assert p.g.stage(NOW) is .Offer
+}
+
+test "a split stops a friend who plays, until they settle it" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(9))
+    assert publish(mut h, 4)? && playing(mut h, mut p, mut rng, NOW)
+    // Alex is back from an old copy, and has gone on from there.
+    let old = host_of(3)?
+    old.turn(.Open)
+    cut(mut p, NOW)
+    p.g.meet()
+    assert talk(mut old, mut p, mut rng, 50, NOW) && p.g.stage(NOW) is .Split && !press(mut p, NOW)
+    p.g.settle()
+    assert p.g.stage(NOW) is .Offer
+    let c = offered(p) ?? fail Refused {}
+    assert c.removed.len() == 1 && c.needs_backup()
+    assert press(mut p, NOW)
+    work(mut p, NOW)
+    assert p.g.stage(NOW) is .Play && p.game == old.pack.mods
+}
+
+test "a split is over if the owner is back where the friend last saw them" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(13))
+    assert playing(mut h, mut p, mut rng, NOW)
+    let other = Host { pack: h.pack.clone() }
+    assert publish(mut h, 4)? && talk(mut h, mut p, mut rng, 50, NOW) && publish(mut other, 5)?
+    cut(mut p, NOW)
+    p.g.meet()
+    assert talk(mut other, mut p, mut rng, 50, NOW) && p.g.stage(NOW) is .Split
+    cut(mut p, NOW)
+    p.g.meet()
+    assert talk(mut h, mut p, mut rng, 50, NOW) && p.g.stage(NOW) is .Offer
+    p.g.settle()
+    assert press(mut p, NOW)
+    work(mut p, NOW)
+    assert talk(mut h, mut p, mut rng, 50, NOW) && p.line.is_ready(h)
+}
+
+test "wishes that came true do not count against a friend" {
+    let (h, p, rng) = (host_of(0)?, player("Sam"), std.rand.seeded(14))
+    let mods: Vec<Mod> = []
+    for i in 0..3 * ASKS {
+        assert p.g.suggest("wish-$i", "") && talk(mut h, mut p, mut rng, 50, NOW)
+        h.take("wish-$i")
+        mods.push(mod_of("wish-$i", "1.0.0"))
+        assert talk(mut h, mut p, mut rng, 50, NOW) && put_out(mut h, "26.4.1", mods.clone())?
+        assert talk(mut h, mut p, mut rng, 50, NOW) && p.g.wishes.is_empty()
+    }
+}
+
+test "suggestions of several friends are one, and are answered once" {
+    let (h, sam, kim, rng) = (host_of(3)?, player("Sam"), player("Kim"), std.rand.seeded(10))
+    assert sam.g.suggest("minimap", "1.0.0") && !sam.g.suggest("minimap", "1.0.0") && kim.g.suggest("minimap", "")
+    assert kim.g.suggest("ugly", "") && kim.g.suggest("mekanism", "") && !kim.g.suggest("no/id", "")
+    assert talk(mut h, mut sam, mut rng, 9, NOW) && talk(mut h, mut kim, mut rng, 9, NOW)
+    // The pack has Mekanism, so nobody has to be asked.
+    assert h.suggestions.len() == 2 && h.suggestions[0].by == ["Sam", "Kim"] && h.suggestions[0].version == "1.0.0"
+    assert h.pack.mods.len() == 3
+    h.take("minimap")
+    h.refuse("ugly")
+    assert talk(mut h, mut sam, mut rng, 9, NOW) && talk(mut h, mut kim, mut rng, 9, NOW)
+    assert sam.g.wishes[0].answer is .Yes && kim.g.wishes[0].answer is .Yes && kim.g.wishes[1].answer is .No
+    let mods = many(3)
+    mods.push(mod_of("minimap", "1.0.0"))
+    assert put_out(mut h, "26.4.1", move mods)? && h.suggestions.is_empty()
+    assert talk(mut h, mut sam, mut rng, 9, NOW) && sam.g.wishes.is_empty()
+}
+
+test "a mod that was taken and then left out is answered with a no" {
+    let (h, p, rng) = (host_of(3)?, player("Sam"), std.rand.seeded(11))
+    assert p.g.suggest("minimap", "") && talk(mut h, mut p, mut rng, 9, NOW)
+    h.take("minimap")
+    assert talk(mut h, mut p, mut rng, 9, NOW) && publish(mut h, 4)?
+    assert talk(mut h, mut p, mut rng, 9, NOW) && p.g.wishes[0].answer is .No
+    assert p.g.suggest("minimap", "")
+}
+
+test "the owner's list is bounded, and a friend waits for no more than a few answers" {
+    let (h, rng) = (host_of(3)?, std.rand.seeded(12))
+    for i in 0..20 {
+        let p = player("Friend $i")
+        for k in 0..ASKS { assert p.g.suggest("mod-${i * 10 + k}", "") }
+        assert !p.g.suggest("one-more", "")
+        assert talk(mut h, mut p, mut rng, 99, NOW)
+    }
+    assert h.suggestions.len() == WISHES
+    // One who does not keep to it is broken.
+    let l = Line.new()
+    let out = std.bytes.Bytes.new()
+    let liar = player("Eve")
+    let _ = liar.g.send(mut out)
+    for i in 0..=ASKS { say(mut out, ASK, [2u8, 'z', '0' + i.to_u8(), 0u8]) }
+    assert !l.receive(mut h, out)
+}
+
+test "hello comes first and only once" {
+    let h = host_of(1)?
+    let out = std.bytes.Bytes.new()
+    say(mut out, HAVE, key_of(1u8))
+    let early = Line.new()
+    assert !early.receive(mut h, out)
+    let p = player("Sam")
+    out.clear()
+    let _ = p.g.send(mut out)
+    let l = Line.new()
+    assert !l.send(h, mut out) && l.receive(mut h, out) && !l.receive(mut h, out)
+}
+
+test "a length is not believed, and nothing is kept for one that is too large" {
+    let h = host_of(1)?
+    let l = Line.new()
+    assert !l.receive(mut h, [HELLO, 255u8, 255u8, 255u8, 255u8])
+    let g = Guest.new("Sam", .None)
+    assert !g.receive([WORLD, 200u8, 0u8, 0u8, 0u8], NOW)
+    assert !g.receive([], NOW)
+}
+
+test "any bytes at all are refused or understood, on both sides" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let refused: u64 = 0
+    for _ in 0..150 {
+        let (h, p) = (host_of(2)?, player("Sam"))
+        assert playing(mut h, mut p, mut rng, NOW)
+        for _ in 0..4 {
+            let body = [rng.below(256).to_u8() for _ in 0..rng.below(80)]
+            if rng.below(3) == 0 { body = [b for b in h.pack.signed] ; body[rng.below(body.len())] = 9u8 }
+            if rng.below(3) == 0 && !body.is_empty() { body[0] = rng.below(4).to_u8() }
+            let out = std.bytes.Bytes.new()
+            say(mut out, rng.below(8).to_u8(), body)
+            if rng.below(5) == 0 { out.truncate(rng.below(out.len())) }
+            let _ = p.g.stage(NOW)
+            if !p.g.receive(out, NOW) { refused += 1 }
+            if !p.line.receive(mut h, out) { refused += 1 }
+            let sink = std.bytes.Bytes.new()
+            while p.line.send(h, mut sink) {}
+        }
+        // Whatever it was, the pack is still one of Alex's and one that was agreed to.
+        let .Some(f) = p.g.follow else { fail Refused {} }
+        assert f.seen.hash == h.pack.hash && h.suggestions.len() <= WISHES
+    }
+    assert refused > 300
+}
+
+/// Whatever the game is made of, they said yes to it, and it is what the game was started with.
+priv fn only_by_clicks(p: Player, now: u64) -> bool {
+    let .Some(f) = p.g.follow else { return p.starts == 0 }
+    let .Some(q) = f.have else { return p.starts == 0 }
+    p.yes.any({ y => y.plays_like(q) }) && (!(p.g.stage(now) is .Play) || p.game == f.mods(p.mine.extras))
+}
+
+/// What Marrow lets in: the pack, and besides it only client mods, which the player put there. And each
+/// of their own is in the game or known to be set aside, and is in a copy they would make now.
+priv fn is_let_in(p: Player, pack: Pack) -> bool fails { Refused } {
+    let .Some(f) = p.g.follow else { return false }
+    let own = f.to_own(key_of(3u8), [5; 16], p.mine.extras)? ?? return false
+    p.game.all({ m => pack.mods.contains(m) || (m.side is .Client && p.mine.extras.contains(m)) })
+        && p.mine.extras.all({ e => own.mods.contains(e) && (p.game.contains(e) || !(e.side is .Client) || pack.find(e.id) is .Some(_)) })
+}
+
+/// Everything at once: an owner who edits, restarts, closes and comes back from old copies, and
+/// friends who come, go, press, refuse, suggest and have mods of their own.
+test "every friend ends at the owner's pack, with their own mods, and never by anything but a click" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let h = host_of(3)?
+    let copy = h.pack.clone()
+    let game = "26.4.1"
+    let now = NOW
+    let friends: Vec<Player> = []
+    for i in 0..4 {
+        let p = player("Friend $i")
+        for id in ["own-$i", "create", "ores", "wish-1"] { if rng.below(2) == 0 { p.mine.extras.push(Mod { side: SIDES[rng.below(3)], ..mod_of(id, ["0.0.1", "9.0.0"][rng.below(2)]) }) } }
+        friends.push(move p)
+    }
+    let extras = [p.mine.extras.clone() for p in friends]
+    for _ in 0..300 {
+        now += rng.below(200) * SECOND
+        match rng.below(6) {
+            0 => {
+                // Half the time it is what they have and something small.
+                let mods = if rng.below(2) == 0 { many(rng.below(14)) } else { h.pack.mods.clone() }
+                for s in h.suggestions { if s.taken && !mods.any({ m => m.id == s.id }) { mods.push(mod_of(s.id, "1.0.0")) } }
+                if rng.below(40) == 0 { game = "26.5" }
+                let _ = put_out(mut h, game, move mods)?
+            }
+            1 => h.turn(.Open)
+            2 => h.turn(if rng.below(2) == 0 { World.Closed } else { .Coming })
+            3 => if !h.suggestions.is_empty() {
+                let id = h.suggestions[rng.below(h.suggestions.len())].id.clone()
+                if rng.below(2) == 0 { h.take(id) } else { h.refuse(id) }
+            }
+            _ => if rng.below(9) == 0 {
+                // Their computer is set back to an old copy, or that copy is made.
+                if rng.below(2) == 0 { copy = h.pack.clone() } else {
+                    h = Host { pack: copy.clone() }
+                    for p in mut friends { if p.g.linked { cut(mut p, now) } }
+                }
+            }
+        }
+        for p in mut friends {
+            match rng.below(10) {
+                0 => if p.g.linked { cut(mut p, now) }
+                1 | 2 => if !p.g.linked { p.g.meet() }
+                3 => { let _ = p.g.suggest("wish-${rng.below(6)}", "") }
+                4 => if rng.below(2) == 0 { p.g.rest() } else { p.g.settle() }
+                5 | 6 => { let _ = press(mut p, now) }
+                _ => {}
+            }
+            if p.g.linked && rng.below(3) > 0 { assert talk(mut h, mut p, mut rng, 700, now) }
+            if rng.below(3) > 0 { work(mut p, now) }
+            assert only_by_clicks(p, now) && p.fair
+        }
+    }
+    h.turn(.Open)
+    for p in mut friends {
+        if !p.g.linked { p.g.meet() }
+        assert talk(mut h, mut p, mut rng, 700, now)
+        p.g.settle()
+        if !press(mut p, now) {
+            // Only an owner who is back on an older Minecraft cannot be followed on. One leaves and joins anew.
+            let c = offered(p) ?? fail Refused {}
+            assert c.too_old && c.lost.is_empty()
+            cut(mut p, now)
+            p.g = Guest.new(p.g.name, .None)
+            p.g.meet()
+            assert talk(mut h, mut p, mut rng, 700, now) && press(mut p, now)
+        }
+        work(mut p, now)
+        assert p.g.stage(now) is .Play && p.game.view_of()[0..h.pack.mods.len()] == h.pack.mods.view_of()
+        assert talk(mut h, mut p, mut rng, 700, now) && p.line.is_ready(h)
+        assert is_let_in(p, h.pack)?
+    }
+    assert [p.mine.extras.clone() for p in friends] == extras
+}
