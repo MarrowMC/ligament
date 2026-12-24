@@ -177,3 +177,36 @@ test "a link costs less than 256 bytes" {
         assert d.relay.rooms[0].links.cap() * std.mem.size_of<Link>() <= 256 * k
     }
 }
+test "moving rooms between two addresses cannot pass the limit of one" {
+    let d = desk()
+    let (a, b) = (at(0x0a000001, 1u16), at(0x0a000002, 2u16))
+    let moved: u64 = 0
+    for k in 0..EACH + 10 {
+        let key: [u8; 32] = [4; 32]
+        key[5] = k.to_u8()
+        if d.take(a, key) == reach.GIVEN && d.take(b, key) == reach.GIVEN { moved += 1 }
+        d.now += 600 * reach.MS
+        for i in 0..d.relay.rooms.len() { d.relay.rooms[i].at = d.now }
+        d.relay.sweep(d.now)
+    }
+    assert moved == EACH
+}
+
+test "a guest can still join an existing room when no new room fits, and mapped IPv4 keeps its own bucket" {
+    let d = desk()
+    let home = at(0x01010101, 1u16)
+    assert d.take(home, HOST) == reach.GIVEN
+    let i: u64 = 0
+    while d.relay.names.len() < ROOMS {
+        let id: [u8; 16] = [0xff; 16]
+        std.bytes.store_u64_le_slice(mut id, 0, i)
+        d.relay.names.insert(Name { id }, 0)
+        i += 1
+    }
+    assert d.take(at(0x02020202, 1u16), [8; 32]) == reach.NONE
+    assert d.link(at(0x03030303, 1u16), std.crypto.x25519_public(HOST)) > 0
+
+    let m1 = std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0, lo: 0xffff_0102_0304 }, 9u16)
+    let m2 = std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0, lo: 0xffff_0506_0708 }, 9u16)
+    assert source(m1) == source(at(0x01020304, 9u16)) && source(m1) != source(m2)
+}

@@ -224,7 +224,7 @@ pub fn Peer.hear(mut p: Peer, way: Way, packet: [u8], mine: Vec<std.sys.SocketAd
     let mark = std.bytes.load_u64_le(body, 1)
     for i in 0..p.paths.len() {
         if p.paths[i].way == way { p.paths[i].heard = now }
-        if body.byte(0) == ECHOES && p.paths[i].mark == mark { p.prove(i, now) }
+        if body.byte(0) == ECHOES && p.paths[i].way == way && p.paths[i].mark == mark { p.prove(i, now) }
     }
     if body.byte(0) == ASKS {
         way.open(mut out)

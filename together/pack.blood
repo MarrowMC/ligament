@@ -69,6 +69,7 @@ pub fn Pack.new(key: [u8; 32], id: [u8; 16], name: str, game: str, move mods: Ve
 
 /// The revision after `p`, or nothing if it would say the same.
 pub fn Pack.next(p: Pack, key: [u8; 32], name: str, game: str, move mods: Vec<Mod>) -> Option<Pack> fails { Refused } {
+    if p.revision == std.u64.MAX || std.crypto.ed25519_public(key) != p.owner { fail Refused {} }
     let n = sign(key, p.id, p.revision + 1, p.hash, name, game, move mods)?
     if n.name == p.name && n.plays_like(p) { .None } else { .Some(move n) }
 }
@@ -171,5 +172,5 @@ priv fn is_plain(text: str) -> bool {
         let b = text.byte(i)
         if !std.text.is_ascii_alnum(b) && b != '-' && b != '.' && b != '+' { return false }
     }
-    !text.is_empty()
+    !text.is_empty() && text != "." && text != ".."
 }

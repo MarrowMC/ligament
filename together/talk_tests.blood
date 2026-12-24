@@ -571,3 +571,75 @@ test "every friend ends at the owner's pack, with their own mods, and never by a
     }
     assert [p.mine.extras.clone() for p in friends] == extras
 }
+
+test "a foreign pack, trailing bytes and a friend's pack leave state and memory alone" {
+    let h = host_of(1)?
+    let g = Guest.new("Sam\n\x1b", .None)
+    g.meet()
+    let l = Line.new(key_of(9u8))
+    let buf = std.bytes.Bytes.new()
+    assert g.send(mut buf) && l.receive(mut h, buf)
+    assert l.friend.name == "Sam"
+    buf.clear()
+    while l.send(h, mut buf) {}
+    assert g.receive(buf, NOW)
+
+    // A friend's suggestion is kept when a pack from another owner is refused.
+    assert g.suggest("zoom", "1.0.0")
+    let foreign = Pack.new(key_of(5u8), h.pack.id, "Other", "26.4.1", [mod_of("zoom", "1.0.0")])?
+    buf.clear()
+    say(mut buf, PACK, foreign.signed)
+    assert !g.receive(buf, NOW)
+    assert g.wishes.len() == 1
+
+    // Trailing bytes in WORLD, ANSWER or ASK fail before changing anything.
+    buf.clear()
+    say(mut buf, WORLD, [2u8, 0u8])
+    assert !g.receive(buf, NOW) && g.world is .Closed
+    let ans = std.bytes.Bytes.new()
+    push_text(mut ans, "zoom")
+    ans.push_bytes([1u8, 9u8])
+    buf.clear()
+    say(mut buf, ANSWER, ans)
+    assert !g.receive(buf, NOW) && g.wishes[0].answer is .Waiting
+    let ask = std.bytes.Bytes.new()
+    push_text(mut ask, "zoom")
+    push_text(mut ask, "1.0.0")
+    ask.push_byte(0u8)
+    buf.clear()
+    say(mut buf, ASK, ask)
+    assert !l.receive(mut h, buf) && h.suggestions.is_empty()
+
+    // A friend cannot make the host buffer a PACK or a huge slice.
+    let huge = Vec.filled(1 << 20, 0u8)
+    huge[0] = PACK
+    huge[1] = 100u8
+    let fresh = Line.new(key_of(6u8))
+    assert !fresh.receive(mut h, huge)
+    assert fresh.inbox.bytes.len() <= 2 * (HEAD + SMALL_MAX)
+
+    // Oversized suggestions and dot segments are refused before they hit the wire.
+    let long = "a2345678901234567890123456789012345678901234567890123456789012345"
+    assert !g.suggest(long, "") && !g.suggest("ok", long) && !g.suggest("..", "") && !g.suggest(".", "")
+
+    // A long UTF-8 guest name is trimmed on a character boundary so HELLO still passes.
+    let wide = Guest.new("éééééééééééééééééééééééééééééééééééééééé", .None)
+    wide.meet()
+    buf.clear()
+    let wl = Line.new(key_of(4u8))
+    assert wide.send(mut buf) && wl.receive(mut h, buf)
+
+    // Host.publish rejects a pack signed by another owner or skipping a revision.
+    let wrong_owner = sign(key_of(5u8), h.pack.id, h.pack.revision + 1, h.pack.hash, "x", "26.4.1", [])?
+    let cw = Follow { seen: wrong_owner.clone(), have: .Some(h.pack.clone()) }.change(Mine {}, [])
+    assert !h.publish(wrong_owner, cw)
+    let skipped = sign(key_of(7u8), h.pack.id, h.pack.revision + 2, h.pack.hash, "x", "26.4.1", [])?
+    let cs = Follow { seen: skipped.clone(), have: .Some(h.pack.clone()) }.change(Mine {}, [])
+    assert !h.publish(skipped, cs)
+
+    // Download size sums saturate instead of trapping.
+    let two = pack_of([mod_of("a", "1"), mod_of("b", "1")])?
+    let big = [Fact { mod: m.clone(), reaches_out: false, left: std.u64.MAX } for m in two.mods]
+    let cb = Follow { seen: two }.change(Mine {}, big)
+    assert cb.left == std.u64.MAX && cb.line({ id => id.clone() }).contains("GB")
+}

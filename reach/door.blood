@@ -182,7 +182,12 @@ priv fn Door.find(d: Door, who: [u8; 32]) -> Option<u64> {
 priv fn Door.wait(mut d: Door, move k: Knocker, mut out: std.bytes.Bytes) -> Option<Knocker> {
     for i in 0..d.knocks.len() {
         if d.knocks[i].who != k.who { continue }
-        if d.knocks[i].last < k.last { d.knocks[i] = move k }
+        if d.knocks[i].last < k.last {
+            d.knocks[i].knock.wipe()
+            d.knocks[i] = move k
+        } else {
+            k.knock.wipe()
+        }
         return .None
     }
     if d.knocks.len() == KNOCKS { return k.turn_away(.Full, mut out) }
@@ -200,7 +205,7 @@ priv fn Door.let_in(mut d: Door, move k: Knocker) -> Option<Knocker> {
     }
     let v = d.invites.find_index({ v => v.secret == k.invite }) ?? return .None
     if d.invites[v].terms.one_use { let _ = d.invites.try_remove(v) }
-    if d.devices.len() == DEVICES { let _ = d.devices.try_remove(d.devices.find_index({ o => !o.blocked }) ?? 0) }
+    while d.devices.len() >= DEVICES { let _ = d.devices.try_remove(d.devices.find_index({ o => !o.blocked }) ?? 0) }
     d.devices.push(move now)
     .Some(move k)
 }
@@ -229,8 +234,14 @@ pub fn Door.revoke(mut d: Door, secret: [u8; 32]) { d.invites.retain { v => v.se
 
 /// Shuts a device out, now and later.
 pub fn Door.block(mut d: Door, who: [u8; 32]) {
+    for k in mut d.knocks { if k.who == who { k.knock.wipe() } }
     d.knocks.retain { k => k.who != who }
-    if d.find(who) is .Some(i) { d.devices[i].blocked = true }
+    if d.find(who) is .Some(i) {
+        d.devices[i].blocked = true
+        return
+    }
+    while d.devices.len() >= DEVICES { let _ = d.devices.try_remove(d.devices.find_index({ o => !o.blocked }) ?? 0) }
+    d.devices.push(Device { who, secret: [0; 32], blocked: true })
 }
 
 /// Forgets knocks that have waited past `PATIENCE`.

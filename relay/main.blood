@@ -26,7 +26,7 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Ra
             i += 2
         } else {
             std.sys.Stdio.eprintln(USAGE)
-            return 2
+            return if flag == "--help" || flag == "-h" { 0 } else { 2 }
         }
     }
     try { run(std.sys.SocketAddr.unspecified(port.to_u16()), config)? } catch {
@@ -50,7 +50,7 @@ priv fn run(at: std.sys.SocketAddr, config: Config) needs { std.sys.Net, std.sys
     let (heard, said) = (std.bytes.Bytes.with_capacity(reach.LARGEST), std.bytes.Bytes.with_capacity(reach.LARGEST))
     while true {
         let now = std.sys.Clock.now()
-        if !relay.serve(fd, now, mut heard, mut said) { let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(relay.due() - now))? }
+        if !relay.serve(fd, now, mut heard, mut said) { let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(relay.due().saturating_sub(now)))? }
     }
 }
 

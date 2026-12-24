@@ -114,11 +114,16 @@ priv fn Relay.hold(mut r: Relay, from: std.sys.SocketAddr, ask: [u8], now: u64, 
     let host = reach.load_32(ask, 1)
     let name = Name { id: reach.room_of(host) }
     let known = r.names.get_cloned(name)
-    if known is .None && !r.may(from, now) { return refuse(given, .Full, mut out) }
+    if known is .None && (r.names.len() >= ROOMS || !r.may(from, now)) { return refuse(given, .Full, mut out) }
     let key = if known is .Some(at) { r.rooms[at].key } else { reach.room_key(r.secret, host) ?? return .Nothing }
     // Their address is proven, but the room belongs to whoever has the key behind its name.
     if !std.crypto.ct_eq(reach.mac(key, ask[..49]), ask[49..]) { return .Nothing }
     if known is .Some(at) {
+        // Moving a room to another address counts against that address too, or two could bypass `EACH`.
+        if source(from) != source(r.rooms[at].host) {
+            if !r.may(from, now) { return refuse(given, .Full, mut out) }
+            r.took(from)
+        }
         r.rooms[at].host = from
         r.rooms[at].at = now
     } else {
@@ -178,20 +183,22 @@ priv fn refuse(given: [u8], why: reach.Why, mut out: std.bytes.Bytes) -> Then {
     .Answer
 }
 
-/// One home or, with IPv6, one network of 64 bits.
+/// One home or, with IPv6, one network of 64 bits. IPv4-mapped IPv6 counts as its IPv4 address.
 priv fn source(from: std.sys.SocketAddr) -> u64 {
     match from.ip() {
         .V4(ip) => ip.bits().to_u64()
-        .V6(ip) => ip.hi
+        .V6(ip) => if ip.hi == 0 && ip.lo >> 32 == 0xffff { ip.lo & 0xffff_ffff } else { ip.hi }
     }
 }
 
 /// Whether an address may have one more room or link, which `took` then counts.
 priv fn Relay.may(mut r: Relay, from: std.sys.SocketAddr, now: u64) -> bool {
-    if r.names.len() >= ROOMS || r.sources.len() >= SOURCES { return false }
-    let s = r.sources.get_cloned(source(from)) ?? Source { held: 0, tries: reach.Bucket.full(TRIES_MOST, now) }
+    let id = source(from)
+    let had = r.sources.get_cloned(id)
+    if had is .None && r.sources.len() >= SOURCES { return false }
+    let s = had ?? Source { held: 0, tries: reach.Bucket.full(TRIES_MOST, now) }
     let ok = s.held < EACH && s.tries.take(1, TRIES, TRIES_MOST, now)
-    r.sources.insert(source(from), s)
+    r.sources.insert(id, s)
     ok
 }
 

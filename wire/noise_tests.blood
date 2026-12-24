@@ -83,3 +83,23 @@ test "a wrong secret, a changed byte and a short message are all refused" {
     // After all those forged answers the real one is still taken.
     assert (try d.finish(hex32(V_PSK), two, mut none)).is_ok()
 }
+
+test "a knock gives keys only once, and never after it was wiped" {
+    let one = std.bytes.Bytes.new()
+    let d = dial_v(mut one)?
+    let heard = std.bytes.Bytes.new()
+    let k = Knock.read(hex32(V_HOST), hex(V_PROLOGUE), one, mut heard)?
+    let two = std.bytes.Bytes.new()
+    let _ = k.answer(hex32(V_PSK), hex32(V_HOST_ONCE), hex(V_TWO.0), mut two)?
+    let again = std.bytes.Bytes.new()
+    assert (try k.answer(hex32(V_PSK), hex32(V_HOST_ONCE), hex(V_TWO.0), mut again)).is_err()
+    assert again.is_empty()
+
+    let wiped = Knock.read(hex32(V_HOST), hex(V_PROLOGUE), one, mut heard)?
+    wiped.wipe()
+    assert (try wiped.answer(hex32(V_PSK), hex32(V_HOST_ONCE), hex(V_TWO.0), mut again)).is_err()
+
+    let back = std.bytes.Bytes.new()
+    let _ = d.finish(hex32(V_PSK), two, mut back)?
+    assert (try d.finish(hex32(V_PSK), two, mut back)).is_err()
+}

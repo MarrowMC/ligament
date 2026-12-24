@@ -69,7 +69,7 @@ pub fn Pace.took(mut p: Pace, s: Sent, held: u64, now: u64) {
     let first = p.best == std.u64.MAX
     p.best = std.num.min(p.best, raw)
     // They may say anything about `held`, but no answer is faster than the fastest.
-    let rtt = if raw >= p.best + held { raw - held } else { raw }
+    let rtt = if raw - p.best >= held { raw - held } else { raw }
     let off = if rtt > p.srtt { rtt - p.srtt } else { p.srtt - rtt }
     p.var = if first { rtt / 2 } else { (p.var * 3 + off) / 4 }
     p.srtt = if first { rtt } else { (p.srtt * 7 + rtt) / 8 }

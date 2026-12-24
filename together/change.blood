@@ -73,7 +73,7 @@ pub fn Follow.change(f: Follow, mine: Mine, facts: Vec<Fact>) -> Change {
                 c.asks.push(std.text.join(facts[i].asks, ", "))
             }
             c.moves(was, m, facts[i].live && !facts[i].reaches_out)
-            c.left += facts[i].left
+            c.left = c.left.saturating_add(facts[i].left)
             if facts[i].reaches_out && !mine.trusted.contains(m.id) { c.outside.push(m.id.clone()) }
         } else {
             c.lost.push(m.id.clone())
@@ -189,7 +189,7 @@ priv fn short(name: str) -> str {
 }
 
 priv fn size(bytes: u64) -> str {
-    let mb = (bytes + 524_288) / 1_048_576
+    let mb = bytes.saturating_add(524_288) / 1_048_576
     if mb < 1_024 { "${std.num.max(mb, 1)} MB" } else { "${mb / 1_024}.${mb % 1_024 * 10 / 1_024} GB" }
 }
 

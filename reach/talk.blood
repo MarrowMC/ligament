@@ -60,7 +60,7 @@ pub fn Peer.sort(mut p: Peer, talks: bool, busy: u64, mut games: Vec<u16>) {
 /// For a guest: begins the talk. False if this session has had one. A host that wants none gives it up,
 /// and then `hear_talk` says that it is over.
 pub fn Peer.open_talk(mut p: Peer) -> bool {
-    if p.talked { return false }
+    if !p.dialled || p.talked { return false }
     let id = p.session.open(true) ?? return false
     let _ = p.session.write(id, [TALK])
     p.talk = .Some(id)

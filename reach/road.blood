@@ -118,9 +118,9 @@ pub fn Bucket.full(most: u64, now: u64) -> Bucket { Bucket { left: most, at: now
 /// Takes `n` if that much is there.
 pub fn Bucket.take(mut b: Bucket, n: u64, rate: u64, most: u64, now: u64) -> bool {
     // An hour fills any bucket, and more would overflow the sum.
-    let more = std.num.min(now - b.at, 3_600 * SECOND) / 1_000 * rate / MS
+    let more = (std.num.min(now.saturating_sub(b.at), 3_600 * SECOND) / 1_000).saturating_mul(rate) / MS
     if more > 0 {
-        b.left = std.num.min(b.left + more, most)
+        b.left = std.num.min(b.left.saturating_add(more), most)
         b.at = now
     }
     if b.left < n { return false }

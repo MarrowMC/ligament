@@ -59,8 +59,7 @@ priv fn List.read(text: str) -> List fails { NoPack } {
 /// What was signed before, or a new key.
 pub fn Signer.open(list: str) -> Signer needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, NoPack } {
     let kept = "$list.signed"
-    if !std.sys.Fs.exists(kept)? { return Signer { list: list.clone(), key: seed()? } }
-    let b = std.sys.Fs.read_regular_bounded(kept, 32 + together.PACK_MAX)?
+    let .Some(b) = read_secret(kept, 32 + together.PACK_MAX)? else { return Signer { list: list.clone(), key: seed()? } }
     let broken = "$kept is not whole. Put it back from a copy: without it your friends cannot follow this pack any more"
     if b.len() < 32 { fail NoPack { why: broken } }
     let last = together.Pack.read(b.view_of()[32..]) ?? fail NoPack { why: broken }
@@ -75,7 +74,7 @@ pub fn Signer.next(mut s: Signer) -> bool needs { std.sys.Fs, std.sys.Random } f
     let p = s.sign(List.read(text)?, reach.load_16(seed()?, 0))? ?? return false
     let out = s.key.to_vec()
     for b in p.signed { out.push(b) }
-    std.sys.Fs.write("${s.list}.signed", out)?
+    write_secret("${s.list}.signed", out)?
     s.last = .Some(move p)
     true
 }

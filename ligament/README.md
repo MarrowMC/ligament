@@ -22,7 +22,7 @@ There is no public relay yet, so someone has to run one that both of you can rea
 ./out/relay --port 4433
 ```
 
-Open your world to LAN in Minecraft, which shows you a port, and give it here:
+Open your world to LAN in Minecraft, which shows you a port, and give it here (`--relay` takes either a hostname like `relay.marrowmc.com:443` or an IPv4 address):
 
 ```sh
 ./out/ligament host --port 54321 --relay 192.0.2.1:4433

@@ -72,6 +72,8 @@ priv fn Node.receive(mut n: Node, from: std.sys.SocketAddr, datagram: [u8], now:
     let carried = relayed && datagram[0] == CARRY
     if !carried && n.config.hidden { return .None }
     let way = Way { at: from, link: if carried { std.bytes.load_u32_le(datagram, 1) } else { 0 } }
+    // Link 0 means direct, so a carried packet with link 0 is never valid.
+    if carried && way.link == 0 { return .None }
     let body: [u8] = datagram[if carried { CARRY_OVER } else { 0 }..]
     if body.len() < WORD_LEN { return .None }
     if body[0] != wire.KIND && body[0] != PROBE { return if carried { .Some(way) } else { .None } }
@@ -222,6 +224,7 @@ priv fn Host.admit(mut h: Host, move k: Knocker, now: u64) {
     let others: u64 = 0
     for p in h.node.peers { if p.who != who { others += 1 } }
     if others >= FRIENDS {
+        k.knock.wipe()
         say_no(.Full, k.number, mut out)
         return h.node.post(k.way, out)
     }
@@ -270,7 +273,8 @@ pub fn Guest.receive(mut g: Guest, from: std.sys.SocketAddr, datagram: [u8], now
         match g.dialling.word(msg) {
             .Nothing => return
             .Wait => ()
-            .Again => g.dialling.next = now
+            // At once, unless repeated cookies would send us round in circles.
+            .Again => if g.dialling.tries < 3 { g.dialling.next = now }
             .No(why) => g.node.over = .Some(why)
         }
         g.dialling.heard = .Some(now)
@@ -286,7 +290,10 @@ pub fn Guest.send(mut g: Guest, mut out: std.bytes.Bytes, now: u64) -> Option<st
     if g.node.over is .Some(_) { return .None }
     let dials = g.dials()
     if g.dialling.heard is .None { g.dialling.heard = .Some(now) }
-    if dials && now >= (g.dialling.heard ?? now) + PATIENCE { g.node.over = .Some(.NoAnswer) }
+    if dials && now >= (g.dialling.heard ?? now) + PATIENCE {
+        g.node.over = .Some(.NoAnswer)
+        return .None
+    }
     if dials && g.node.place.link != 0 && g.dialling.next <= now {
         g.dialling.next = now + std.num.min(REPEAT_FIRST << std.num.min(g.dialling.tries, 2), REPEAT_MOST)
         g.dialling.tries += 1
@@ -302,5 +309,5 @@ pub fn Guest.due(g: Guest, now: u64) -> u64 {
     let at = g.node.due(now)
     if !g.dials() { return at }
     let ends = (g.dialling.heard ?? now) + PATIENCE
-    std.num.min(at, if g.node.place.link != 0 { std.num.min(ends, g.dialling.next) } else { ends })
+    std.num.max(std.num.min(at, if g.node.place.link != 0 { std.num.min(ends, g.dialling.next) } else { ends }), now)
 }

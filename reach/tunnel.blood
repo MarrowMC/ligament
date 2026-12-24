@@ -53,7 +53,7 @@ pub fn Tunnel.for_game(port: u16) -> Tunnel needs { std.sys.Net } fails { std.sy
     let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {}) ?? std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
     let got = std.sys.Net.local_port(fd) ?? port
     let raw = std.os.into_raw(move fd)
-    set_nonblocking(raw)?
+    try { set_nonblocking(raw)? } catch { e => { close(raw); fail e } }
     Tunnel { listener: .Some(raw), port: got, piece: std.bytes.Bytes.with_capacity(CHUNK) }
 }
 

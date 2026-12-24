@@ -166,7 +166,7 @@ pub fn Session.open_streams(s: Session, mut out: Vec<u16>) {
 pub fn Session.leave(mut s: Session) { s.leaving = true }
 
 /// Whether it still stands. Once it does not, it never will again.
-pub fn Session.stands(s: Session, now: u64) -> bool { s.byes > 0 && now < s.heard_at + SILENCE }
+pub fn Session.stands(s: Session, now: u64) -> bool { s.byes > 0 && s.count < PLACE_MAX && now.saturating_sub(s.heard_at) < SILENCE }
 
 /// How long an answer takes, as far as is known, in nanoseconds.
 pub fn Session.delay(s: Session) -> u64 { s.pace.srtt }

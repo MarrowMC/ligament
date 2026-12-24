@@ -60,12 +60,17 @@ pub struct Inbox { priv bytes: std.bytes.Bytes, priv at: u64 = 0 }
 /// An empty inbox.
 pub fn Inbox.new() -> Inbox { Inbox { bytes: std.bytes.Bytes.new() } }
 
+/// The longest body that is not a pack.
+priv const SMALL_MAX: u64 = 1 + 2 * (1 + TEXT)
+
 /// The next whole message, its kind first. A length is believed only as far as its kind can go.
-pub fn Inbox.message(mut i: Inbox) -> Option<(u8, Vec<u8>)> fails { Refused } {
+/// `packs` is true only for a guest, since a friend never sends a pack.
+pub fn Inbox.message(mut i: Inbox, packs: bool) -> Option<(u8, Vec<u8>)> fails { Refused } {
     let r = std.bytes.Reader.new(i.bytes.view_of()[i.at..])
     let kind = r.u8() ?? 0u8
     let len = (r.u32_le() ?? 0u32).to_u64()
-    if len > (if kind == PACK { PACK_MAX } else { 1 + 2 * (1 + TEXT) }) { fail Refused {} }
+    if !packs && kind == PACK { fail Refused {} }
+    if len > (if kind == PACK { PACK_MAX } else { SMALL_MAX }) { fail Refused {} }
     if i.bytes.len() - i.at < HEAD + len {
         i.bytes.consume(i.at)
         i.at = 0

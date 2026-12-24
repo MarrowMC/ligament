@@ -253,7 +253,7 @@ test "once the handshake is done no second answer is taken" {
     let zero: [u8; 32] = [0; 32]
     let public = std.crypto.x25519_public(zero)
     let forged = std.bytes.Bytes.new()
-    let fake = Knock { who: public, t: d.t.clone(), e: public }
+    let fake = Knock { who: public, t: Talk { n: 1, ..d.t.clone() }, e: public }
     let _ = fake.answer(psk, [8; 32], b"", mut forged)?
     assert (try d.finish(psk, forged, mut none)).is_err()
 }
@@ -451,4 +451,38 @@ test "streams take turns, and files wait for the game" {
     }
     let sent = w.a.streams.map({ t => t.next })
     assert sent[0] == 0 && sent[1] > 0 && sent[1] == sent[2] && sent[2] == sent[3]
+}
+
+test "an acknowledgement stops when a gap is wider than u32, and limits never overflow" {
+    let r = Runs {}
+    r.add(0, 10)
+    assert !r.has(std.u64.MAX)
+
+    let w = world(11, Weather {})
+    // Packet 0 and a packet more than 2^32 later both fit under PLACE_MAX.
+    for num in [0u64, 1u64 << 33] {
+        let head: [u8; 16] = [0; 16]
+        head[0] = KIND
+        std.bytes.store_u32_le_slice(mut head, 4, w.a.theirs)
+        std.bytes.store_u64_le_slice(mut head, 8, num)
+        let pkt = std.bytes.Bytes.new()
+        pkt.push_bytes(head)
+        std.crypto.chacha20_poly1305_seal(w.a.keys.send, nonce_of(num), head, [PING], mut pkt)?
+        assert w.b.receive(pkt, w.now)
+    }
+    let ack = std.bytes.Bytes.new()
+    assert w.b.send(mut ack, w.now)
+    let plain = std.bytes.Bytes.new()
+    std.crypto.chacha20_poly1305_open(w.b.keys.send, nonce_of(0), ack.view_of()[..HEAD], ack.view_of()[HEAD..], mut plain)?
+    assert plain.byte(0) == ACK && plain.byte(13) == 1u8 && plain.len() == 22
+
+    // A session stops before its nonce reaches PLACE_MAX, and does not overflow near u64::MAX.
+    w.a.heard_at = std.u64.MAX - 10
+    assert w.a.stands(std.u64.MAX)
+    w.a.count = PLACE_MAX
+    assert !w.a.stands(std.u64.MAX)
+
+    let p = Pace {}
+    p.took(Sent { at: 0, live: true }, std.u64.MAX, 1_000)
+    assert p.best == 1_000 && p.srtt == 1_000
 }

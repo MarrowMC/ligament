@@ -176,8 +176,10 @@ pub fn Knock.read(mine: [u8; 32], prologue: [u8], message: [u8], mut out: std.by
     Knock { who, t: move t, e }
 }
 
-/// Lets them in and writes the second message to `out`.
+/// Lets them in and writes the second message to `out`. Keys are given once.
 pub fn Knock.answer(mut k: Knock, psk: [u8; 32], once: [u8; 32], payload: [u8], mut out: std.bytes.Bytes) -> Keys fails { Refused } {
+    if k.t.n == 0 { fail Refused {} }
+    errdefer wipe(mut k.t)
     let e = std.crypto.x25519_public(once)
     said(mut k.t, e)
     mix(mut k.t, e, false)

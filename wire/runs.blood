@@ -76,6 +76,7 @@ pub fn Runs.add(mut r: Runs, from: u64, to: u64) {
 }
 
 pub fn Runs.has(r: Runs, n: u64) -> bool {
+    if n == std.u64.MAX { return false }
     let i = r.at(n + 1)
     i < r.spans.len() && r.spans[i].from <= n
 }
