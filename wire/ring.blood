@@ -27,7 +27,16 @@ fn Ring.put(mut r: Ring, at: u64, data: [u8]) {
     let i = at & (r.bytes.len() - 1)
     let n = std.num.min(data.len(), r.bytes.len() - i)
     let _ = std.slice.copy_bytes(mut r.bytes.slice_mut(i, i + n), data[..n])
-    let _ = std.slice.copy_bytes(mut r.bytes.slice_mut(0, data.len() - n), data[n..])
+    if n < data.len() { let _ = std.slice.copy_bytes(mut r.bytes.slice_mut(0, data.len() - n), data[n..]) }
+}
+
+/// Copies `at..at + len` into `out[..len]`.
+fn Ring.take_into(r: Ring, at: u64, len: u64, mut out: [u8]) {
+    if len == 0 { return }
+    let i = at & (r.bytes.len() - 1)
+    let n = std.num.min(len, r.bytes.len() - i)
+    let _ = std.slice.copy_bytes(mut out[..n], r.bytes[i..i + n])
+    if n < len { let _ = std.slice.copy_bytes(mut out[n..len], r.bytes[..len - n]) }
 }
 
 /// Adds the bytes `at..at + len` to `out`.
@@ -36,5 +45,5 @@ fn Ring.take(r: Ring, at: u64, len: u64, mut out: std.bytes.Bytes) {
     let i = at & (r.bytes.len() - 1)
     let n = std.num.min(len, r.bytes.len() - i)
     out.push_bytes(r.bytes[i..i + n])
-    out.push_bytes(r.bytes[..len - n])
+    if n < len { out.push_bytes(r.bytes[..len - n]) }
 }

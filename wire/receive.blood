@@ -29,8 +29,12 @@ pub fn Session.receive(mut s: Session, datagram: [u8], now: u64) -> bool {
     let number = std.bytes.load_u64_le(datagram, 8)
     if number >= PLACE_MAX || number < s.floor || s.seen.has(number) { return false }
     let clear = std.mem.take(mut s.scratch)
-    clear.clear()
-    let taken = (try std.crypto.chacha20_poly1305_open(s.keys.recv, nonce_of(number), datagram[..HEAD], datagram[HEAD..], mut clear)).is_ok() && s.accept(number, clear, now)
+    if clear.len() < PLAIN_MAX { clear.resize(PLAIN_MAX, 0u8) }
+    let plain_len = len - HEAD - TAG
+    let taken = {
+        let buf = clear.slice_mut(0, plain_len)
+        (try std.crypto.chacha20_poly1305_open_into(s.keys.recv, nonce_of(number), datagram[..HEAD], datagram[HEAD..], mut buf)).is_ok() && s.accept(number, buf, now)
+    }
     s.scratch = move clear
     taken
 }
@@ -154,6 +158,7 @@ fn Session.sweep(mut s: Session, now: u64) {
     s.settle()
 }
 
+@cold
 fn Session.lose(mut s: Session, number: u64, now: u64) {
     let i = number & (s.flight.len() - 1)
     s.flight[i].live = false
@@ -166,6 +171,7 @@ fn Session.settle(mut s: Session) {
 }
 
 /// Everything that was in a packet has to go again.
+@cold
 fn Session.again(mut s: Session, p: Sent) {
     if p.to > p.from && s.find(p.stream) is .Some(k) { s.streams[k].missed(p.from, p.to) }
     // A `DROP` that waits is the higher of the two, and says more than a `GRANT`.

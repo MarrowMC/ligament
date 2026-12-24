@@ -154,12 +154,14 @@ pub fn Session.moved(mut s: Session, now: u64) { s.pace.forget(now) }
 
 fn Session.remove(mut s: Session, i: u64) { let _ = s.streams.remove(i) ?? return }
 
+@cold
 fn Session.over(mut s: Session) {
     s.byes = 0
     s.keys.wipe()
 }
 
 /// Gives back the memory that only a busy stretch needed, once no packet is on its way.
+@cold
 fn Session.rest(mut s: Session) {
     s.flight = []
     s.scratch = std.bytes.Bytes.new()

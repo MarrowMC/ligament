@@ -45,6 +45,14 @@ fn Stream.wants(s: Stream) -> Option<Span> {
     if s.next < to { .Some(Span { from: s.next, to }) } else { .None }
 }
 
+@inline
+fn Stream.has_data(s: Stream) -> bool {
+    if !(s.given_up is .No) { return false }
+    if !s.lost.spans.is_empty() { return true }
+    let to = if s.limit < s.end { s.limit } else if s.finished { s.end + 1 } else { s.end }
+    s.next < to
+}
+
 fn Stream.heard(mut s: Stream, from: u64, to: u64) {
     if to <= s.out.base { return }
     s.lost.cut(from, to)
