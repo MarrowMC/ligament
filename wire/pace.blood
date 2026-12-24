@@ -22,37 +22,16 @@ const BURST: u64 = 16 * MS
 
 /// What was in a packet, for when it is known to have arrived or to be lost.
 @derive(Copy) pub struct Sent {
-    at: u64 = 0
-    size: u64 = 0
-    from: u64 = 0
-    to: u64 = 0
-    stream: u16 = 0
-    /// It said `word`, a `GRANT` or a `DROP`, about this one.
-    about: u16 = 0
-    word: u8 = PADDING
-    /// It counts, and its fate is not known yet.
-    live: bool = false
+    at: u64 = 0, size: u64 = 0, from: u64 = 0, to: u64 = 0
+    stream: u16 = 0, about: u16 = 0, word: u8 = PADDING, live: bool = false
 }
 
 pub struct Pace {
-    cwnd: u64 = CWND_START
-    /// Where doubling the window ends.
-    enough: u64 = std.u64.MAX
-    flying: u64 = 0
-    srtt: u64 = 200_000_000
-    var: u64 = 100_000_000
-    best: u64 = std.u64.MAX
-    /// Packets sent before this count no more: a loss among them was answered, or they went another way.
-    since: u64 = 0
-    /// When the next packet may go.
-    next: u64 = 0
-    /// When the last packet that wants an answer went.
-    asked: u64 = 0
-    tries: u64 = 0
+    cwnd: u64 = CWND_START, enough: u64 = std.u64.MAX, flying: u64 = 0
+    srtt: u64 = 200_000_000, var: u64 = 100_000_000, best: u64 = std.u64.MAX
+    since: u64 = 0, next: u64 = 0, asked: u64 = 0, tries: u64 = 0
     // Cached pacing rate `(srtt * 4 << 16) / (cwnd * 5)` to avoid dividing on every sent packet.
-    rate_cwnd: u64 = 0
-    rate_srtt: u64 = 0
-    rate: u64 = 0
+    rate_cwnd: u64 = 0, rate_srtt: u64 = 0, rate: u64 = 0
 }
 
 /// Whether one more packet fits the window.
@@ -61,8 +40,7 @@ fn Pace.fits(p: Pace) -> bool { p.flying + FULL <= p.cwnd }
 /// Learns from an answer that they held back for `held`.
 fn Pace.took(mut p: Pace, s: Sent, held: u64, now: u64) {
     if !s.live || s.at < p.since { return }
-    let raw = std.num.max(now.saturating_sub(s.at), 1)
-    let first = p.best == std.u64.MAX
+    let raw = std.num.max(now.saturating_sub(s.at), 1); let first = p.best == std.u64.MAX
     p.best = std.num.min(p.best, raw)
     // They may say anything about `held`, but no answer is faster than the fastest.
     let rtt = if raw >= p.best + held { raw - held } else { raw }
@@ -74,13 +52,11 @@ fn Pace.took(mut p: Pace, s: Sent, held: u64, now: u64) {
 }
 
 @cold priv fn Pace.repace(mut p: Pace) {
-    p.rate_cwnd = p.cwnd; p.rate_srtt = p.srtt
-    p.rate = (p.srtt * 4 << 16) / (p.cwnd * 5)
+    p.rate_cwnd = p.cwnd; p.rate_srtt = p.srtt; p.rate = (p.srtt * 4 << 16) / (p.cwnd * 5)
 }
 
 fn Pace.went(mut p: Pace, size: u64, now: u64) {
-    p.flying += size
-    p.asked = now
+    p.flying += size; p.asked = now
     // A quarter faster than the window needs, so that pacing is never what holds it back.
     let gap = if p.srtt < (1u64 << 36) {
         if p.cwnd != p.rate_cwnd || p.srtt != p.rate_srtt { p.repace() }
@@ -91,8 +67,7 @@ fn Pace.went(mut p: Pace, size: u64, now: u64) {
 
 fn Pace.arrived(mut p: Pace, s: Sent) {
     let full = p.flying * 2 >= p.cwnd
-    p.flying -= s.size
-    p.tries = 0
+    p.flying -= s.size; p.tries = 0
     if s.at < p.since || !full { return }
     p.cwnd = std.num.min(CWND_MAX, p.cwnd + if p.cwnd < p.enough { s.size } else { std.num.max(FULL * s.size / p.cwnd, 1) })
 }
@@ -100,15 +75,12 @@ fn Pace.arrived(mut p: Pace, s: Sent) {
 fn Pace.lost(mut p: Pace, s: Sent, now: u64) {
     p.flying -= s.size
     if s.at < p.since { return }
-    p.since = now
-    p.cwnd = std.num.max(p.cwnd / 2, CWND_MIN)
-    p.enough = p.cwnd
+    p.since = now; p.cwnd = std.num.max(p.cwnd / 2, CWND_MIN); p.enough = p.cwnd
 }
 
 /// When to ask again if nothing is heard, or never.
 fn Pace.ask_at(p: Pace) -> u64 {
-    if p.flying == 0 { return std.u64.MAX }
-    p.asked + ((p.srtt + std.num.max(p.var * 4, MS) + ACK_WAIT + SLACK) << p.tries)
+    if p.flying == 0 { std.u64.MAX } else { p.asked + ((p.srtt + std.num.max(p.var * 4, MS) + ACK_WAIT + SLACK) << p.tries) }
 }
 
 /// The road changed, so all that was known of it is worthless.

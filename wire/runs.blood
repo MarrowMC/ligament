@@ -32,16 +32,13 @@ pub fn Runs.add(mut r: Runs, from: u64, to: u64) {
 }
 
 @cold priv fn Runs.add_slow(mut r: Runs, from: u64, to: u64) {
-    let one = Span { from, to }
-    let at = r.at(from)
-    let end = at
+    let one = Span { from, to }; let at = r.at(from); let end = at
     while end < r.spans.len() && r.spans[end].from <= to {
         one = Span { from: std.num.min(one.from, r.spans[end].from), to: std.num.max(one.to, r.spans[end].to) }
         end += 1
     }
     if at == end { return r.spans.insert_copy(at, one) ?? () }
-    r.spans[at] = one
-    r.close_up(at + 1, end)
+    r.spans[at] = one; r.close_up(at + 1, end)
 }
 
 /// Takes `from..to` out again.
@@ -56,8 +53,7 @@ pub fn Runs.add(mut r: Runs, from: u64, to: u64) {
 }
 
 @cold priv fn Runs.cut_slow(mut r: Runs, from: u64, to: u64) {
-    let at = r.at(from + 1)
-    let end = at
+    let at = r.at(from + 1); let end = at
     while end < r.spans.len() && r.spans[end].from < to { end += 1 }
     if at == end { return }
     let (left, right) = (r.spans[at].from, r.spans[end - 1].to)
@@ -66,15 +62,11 @@ pub fn Runs.add(mut r: Runs, from: u64, to: u64) {
     if left < from { r.spans.insert_copy(at, Span { from: left, to: from }) ?? () }
 }
 
-pub fn Runs.has(r: Runs, n: u64) -> bool {
-    let i = r.at(n + 1)
-    i < r.spans.len() && r.spans[i].from <= n
-}
+pub fn Runs.has(r: Runs, n: u64) -> bool { let i = r.at(n + 1); i < r.spans.len() && r.spans[i].from <= n }
 
 /// Drops the spans `at..end` and moves the rest down.
 fn Runs.close_up(mut r: Runs, at: u64, end: u64) {
     if at == end { return }
     let rest = r.spans.len() - end
-    r.spans.copy_within(at, end, rest)
-    r.spans.truncate(at + rest)
+    r.spans.copy_within(at, end, rest); r.spans.truncate(at + rest)
 }

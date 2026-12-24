@@ -10,14 +10,12 @@ pub struct Ring { bytes: Vec<u8> = [], base: u64 = 0 }
 @inline fn Ring.hold(mut r: Ring, end: u64) { if end > r.base + r.bytes.len() { r.grow(end) } }
 
 @cold priv fn Ring.grow(mut r: Ring, end: u64) {
-    let old = r.bytes.len()
-    let size = std.num.max(old, RING_MIN)
+    let old = r.bytes.len(); let size = std.num.max(old, RING_MIN)
     while size < end - r.base { size *= 2 }
     let next = Ring { bytes: Vec.filled(size, 0u8) }
     if old > 0 {
         let i = r.base & (old - 1)
-        next.put(r.base, r.bytes[i..])
-        next.put(r.base + old - i, r.bytes[..i])
+        next.put(r.base, r.bytes[i..]); next.put(r.base + old - i, r.bytes[..i])
     }
     r.bytes = move next.bytes
 }
@@ -26,9 +24,7 @@ pub struct Ring { bytes: Vec<u8> = [], base: u64 = 0 }
 @overflow(wrap) fn Ring.put(mut r: Ring, at: u64, data: [u8]) {
     let dlen = data.len()
     if dlen == 0 { return }
-    let cap = r.bytes.len()
-    let i = at & (cap - 1)
-    let n = std.num.min(dlen, cap - i)
+    let cap = r.bytes.len(); let i = at & (cap - 1); let n = std.num.min(dlen, cap - i)
     let _ = std.slice.copy_bytes(mut r.bytes.slice_mut(i, i + n), data[..n])
     if n < dlen { let _ = std.slice.copy_bytes(mut r.bytes.slice_mut(0, dlen - n), data[n..]) }
 }
@@ -36,9 +32,7 @@ pub struct Ring { bytes: Vec<u8> = [], base: u64 = 0 }
 /// Copies `at..at + len` into `out[..len]`.
 @overflow(wrap) fn Ring.take_into(r: Ring, at: u64, len: u64, mut out: [u8]) {
     if len == 0 { return }
-    let cap = r.bytes.len()
-    let i = at & (cap - 1)
-    let n = std.num.min(len, cap - i)
+    let cap = r.bytes.len(); let i = at & (cap - 1); let n = std.num.min(len, cap - i)
     let _ = std.slice.copy_bytes(mut out[..n], r.bytes[i..i + n])
     if n < len { let _ = std.slice.copy_bytes(mut out[n..len], r.bytes[..len - n]) }
 }
@@ -46,9 +40,7 @@ pub struct Ring { bytes: Vec<u8> = [], base: u64 = 0 }
 /// Adds the bytes `at..at + len` to `out`.
 @overflow(wrap) fn Ring.take(r: Ring, at: u64, len: u64, mut out: std.bytes.Bytes) {
     if len == 0 { return }
-    let cap = r.bytes.len()
-    let i = at & (cap - 1)
-    let n = std.num.min(len, cap - i)
+    let cap = r.bytes.len(); let i = at & (cap - 1); let n = std.num.min(len, cap - i)
     out.push_bytes(r.bytes[i..i + n])
     if n < len { out.push_bytes(r.bytes[..len - n]) }
 }

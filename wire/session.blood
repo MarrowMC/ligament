@@ -44,39 +44,19 @@ pub struct Session {
     theirs: u32
     streams: Vec<Stream> = []
     /// The next stream we open, and the next we expect of them. One is even, the other odd.
-    mine: u16
-    expected: u16
-    turn: u64 = 0
+    mine: u16, expected: u16, turn: u64 = 0
 
     // Packets sent: `flight` is a ring by number over `first..count`.
-    count: u64 = 0
-    first: u64 = 0
-    flight: Vec<Sent> = []
-    /// The latest they have, plus one.
-    known: u64 = 0
-    pace: Pace = Pace {}
-    lost_at: u64 = std.u64.MAX
-    /// Packets that may go whatever the window says, to find out if anyone is there.
-    probes: u64 = 0
+    count: u64 = 0, first: u64 = 0, flight: Vec<Sent> = [], known: u64 = 0
+    pace: Pace = Pace {}, lost_at: u64 = std.u64.MAX, probes: u64 = 0
 
     // Packets that arrived.
-    seen: Runs = Runs {}
-    floor: u64 = 0
-    newest_at: u64
-    owed: u64 = 0
-    owe_at: u64 = std.u64.MAX
+    seen: Runs = Runs {}, floor: u64 = 0, newest_at: u64, owed: u64 = 0, owe_at: u64 = std.u64.MAX
 
-    heard_at: u64
-    said_at: u64
-    leaving: bool = false
-    /// Goodbyes still to say. After the last, theirs or ours, it is over.
-    byes: u64 = BYES
-    /// Frames before they are sealed or after they are opened.
+    heard_at: u64, said_at: u64, leaving: bool = false, byes: u64 = BYES
+    /// Frames before they are sealed or after they are opened; `held_*` point into an unread DATA tail.
     scratch: std.bytes.Bytes
-    /// Unread bytes of the last in-order DATA frame still sitting in `scratch`.
-    held_id: u16 = 0
-    held_off: u16 = 0
-    held_len: u16 = 0
+    held_id: u16 = 0, held_off: u16 = 0, held_len: u16 = 0
 }
 
 /// `theirs` is the number the other side gave this session in the handshake.
@@ -93,8 +73,7 @@ pub fn Session.new(move keys: Keys, theirs: u32, dialled: bool, now: u64) -> Ses
 /// Opens a stream, or nothing if too many are open. The other side hears of it with its first byte.
 pub fn Session.open(mut s: Session, bulk: bool) -> Option<u16> {
     if s.streams.len() >= STREAMS || s.mine >= ID_MAX || s.leaving || s.byes == 0 { return .None }
-    let id = s.mine
-    s.mine += 2u16
+    let id = s.mine; s.mine += 2u16
     s.streams.push(Stream { id, bulk })
     .Some(id)
 }
@@ -129,7 +108,14 @@ pub fn Session.drop(mut s: Session, id: u16) {
     if s.streams[i].given_up is .ByThem { s.remove(i) } else { s.streams[i] = Stream { id, given_up: GivenUp.ByUs, word: DROP } }
 }
 
-@derive(Copy, Eq, Show) pub enum Flow { More, Ended, Gone }
+@derive(Copy, Eq, Show) pub enum Flow {
+    /// It may bring more.
+    More
+    /// They finished it and all of it was read. It stays so after the stream is closed.
+    Ended
+    /// It was given up, or never was.
+    Gone
+}
 
 pub fn Session.flow(s: Session, id: u16) -> Flow {
     let next = if id & 1 == s.mine & 1 { s.mine } else { s.expected }
@@ -162,14 +148,11 @@ pub fn Session.delay(s: Session) -> u64 { s.pace.srtt }
 pub fn Session.moved(mut s: Session, now: u64) { s.pace.forget(now) }
 
 @cold fn Session.flush_held(mut s: Session) {
-    let len = s.held_len.to_u64()
-    s.held_len = 0
+    let len = s.held_len.to_u64(); s.held_len = 0
     if s.find(s.held_id) is .Some(i) {
-        let base = s.streams[i].in_.base
-        let off = s.held_off.to_u64()
+        let base = s.streams[i].in_.base; let off = s.held_off.to_u64()
         let buf = std.mem.take(mut s.scratch)
-        s.streams[i].in_.hold(base + len)
-        s.streams[i].in_.put(base, buf.view_range(off, off + len))
+        s.streams[i].in_.hold(base + len); s.streams[i].in_.put(base, buf.view_range(off, off + len))
         s.scratch = move buf
     }
 }
@@ -184,8 +167,7 @@ pub fn Session.moved(mut s: Session, now: u64) { s.pace.forget(now) }
 /// Gives back the memory that only a busy stretch needed, once no packet is on its way.
 @cold fn Session.rest(mut s: Session) {
     if s.held_len > 0 { s.flush_held() }
-    s.flight = []
-    s.scratch = std.bytes.Bytes.new()
+    s.flight = []; s.scratch = std.bytes.Bytes.new()
     for t in mut s.streams {
         if t.out.base >= t.end { t.out.bytes = [] }
         if t.got.spans.is_empty() { t.in_.bytes = [] }
