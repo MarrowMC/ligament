@@ -58,6 +58,9 @@ pub struct Pace {
 /// Whether one more packet fits the window.
 fn Pace.fits(p: Pace) -> bool { p.flying + FULL <= p.cwnd }
 
+/// Whether that would still leave a quarter of it.
+fn Pace.has_spare(p: Pace) -> bool { p.flying + FULL <= p.cwnd - p.cwnd / 4 }
+
 /// Learns from an answer that they held back for `held`.
 fn Pace.took(mut p: Pace, s: Sent, held: u64, now: u64) {
     if !s.live || s.at < p.since { return }

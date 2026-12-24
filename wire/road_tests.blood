@@ -223,6 +223,35 @@ test "the game goes before a file" {
     assert w.now - asked < 70_000_000
 }
 
+test "a file leaves room for the game while the window is still small" {
+    // Alone on the road at first, or beside a stream of the game's that is quiet.
+    for beside in [true, false] {
+        let w = world(3, Weather {})
+        let file = w.a.open(true) ?? 99u16
+        let game = if beside { w.a.open(false) ?? 99u16 } else { 99u16 }
+        let much = [1u8 for _ in 0..200_000]
+        // A little first, so that how long the road is is known.
+        for _ in 0..5 {
+            let _ = w.a.write(file, much[..1_000])
+            let until = w.now + 100_000_000
+            while step(mut w, until) {}
+        }
+        let _ = w.a.write(file, much)
+        for _ in 0..12 {
+            let until = w.now + 20_000_000
+            while step(mut w, until) {}
+            if game == 99u16 { game = w.a.open(false) ?? 99u16 }
+            assert w.a.write(game, b"jump") == 4
+            let (asked, out) = (w.now, std.bytes.Bytes.new())
+            while w.b.read(game, mut out, 10) == 0 { let _ = step(mut w, w.now + 1_000_000_000) }
+            // 20 ms of road, and the packet that has just gone.
+            assert w.now - asked < 23_000_000
+        }
+        while step(mut w, w.now + 1_000_000_000) {}
+        assert w.b.ready(file) == 205_000
+    }
+}
+
 test "nothing forged, doubled or bent gets in" (seed: u64) {
     let w = world(seed, Weather {})
     let id = w.a.open(false) ?? 99u16

@@ -100,6 +100,9 @@ pub fn Session.open(mut s: Session, bulk: bool) -> Option<u16> {
     .Some(id)
 }
 
+/// Has what we send on a stream wait for all others, as `open` can. The other side decides for itself.
+pub fn Session.set_bulk(mut s: Session, id: u16) { if s.find(id) is .Some(i) { s.streams[i].bulk = true } }
+
 /// Gives as much of `data` as there is room for and says how much that was.
 pub fn Session.write(mut s: Session, id: u16, data: [u8]) -> u64 { if s.find(id) is .Some(i) { s.streams[i].give(data) } else { 0 } }
 

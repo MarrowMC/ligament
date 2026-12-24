@@ -19,8 +19,9 @@ s.stands(now)               // once false, it stays false
 - `Dial` and `Knock` are the two sides of `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s`. They give `Keys`, once.
 - `Session` is what follows. `open`, `write`, `finish`, `read` and `drop` work on streams by their number.
 - A stream the other side gave up shows as `Flow.Gone` and holds its place until its owner calls `drop`.
-- A stream opened with `bulk` waits for all others, and gets nothing while they fill the road. Only the side
-  that opened it knows that it is `bulk`.
+- A stream opened with `bulk` waits for all others, and gets nothing while they fill the road. It leaves a quarter
+  of the window free, so that the others need not wait for it. This goes for what this side sends. The other side
+  says so for its own with `set_bulk`.
 - Call `leave` and then `send` until it is false, or the keys stay in memory with the session.
 
 ## A packet
