@@ -26,6 +26,8 @@ pub struct Config {
     pub hidden: bool = false
     /// Where we can be reached at home, without the relay's help.
     pub near: Vec<std.sys.SocketAddr> = []
+    /// For a host: friends may begin a talk. Whoever sets this has to hear what is said in them.
+    pub talks: bool = false
 }
 
 priv struct Letter { way: Way, bytes: std.bytes.Bytes }

@@ -11,9 +11,10 @@ server to rent, no port to open, no account of ours.
 | `reach` | Invites, finding each other, the direct way and the way through the relay | sockets, clock, random |
 | `relay` | The small server: introduces two people, and carries their packets if nothing else works | sockets, clock, random |
 | `together` | The pack that everyone follows | nothing (`caps: []`) |
-| `ligament` | The program: `host` and `join`, a tunnel for the game's own connection | sockets, clock, random, terminal |
+| `ligament` | What joins `reach` and `together`, and the program: `host` and `join` | sockets, clock, random, files, terminal |
 
-The launcher (another repo) uses `reach` and `together`. Nothing here draws anything or knows Minecraft's protocol.
+The launcher (another repo) uses `reach`, `together` and what joins them. Nothing here draws anything or knows
+Minecraft's protocol.
 
 ## Two things a player can do
 
@@ -55,6 +56,12 @@ packet that takes both is dropped the second time. The first byte of a datagram 
 
 The handshake is `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s`: the invite names the host's key and holds the secret that is the
 `psk`. A device that was let in once gets a secret of its own and is not asked about again.
+
+Only the guest opens streams, and the first byte of each says what it is for: 1 is a connection of the game's, 2 is the
+talk, where the two programs speak to each other beside it. A session has one talk, and today it carries `together`. A
+stream for anything else, a second talk and one the host does not want are given up one by one, and the session goes on.
+The talk waits for the game's streams on both sides and leaves a quarter of the window free, so the game does not wait for
+a pack. `reach` does not know what is said in it, `together` does not know what carries it, and `ligament` joins the two.
 
 ## How it is written
 
