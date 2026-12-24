@@ -136,7 +136,7 @@ priv fn Pipe.flow(mut p: Pipe, mut s: wire.Session, mut piece: std.bytes.Bytes, 
     if p.connecting {
         if !p.can_write { return true }
         let f = std.os.from_raw(p.fd)
-        p.connecting = try std.sys.Net.connect_finish(f) is .Err(_)
+        p.connecting = match try std.sys.Net.connect_finish(f) { .Ok(_) => false, .Err(_) => true }
         let _ = std.os.into_raw(move f)
         if p.connecting { return false }
     }

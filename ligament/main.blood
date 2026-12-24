@@ -121,7 +121,7 @@ priv fn say_link(i: reach.Invite, open: bool) needs { std.sys.Stdio } {
 
 /// Puts whoever knocks to the owner, one after the other, and passes the answer on.
 priv fn reach.Host.ask(mut h: reach.Host, mut asked: Option<[u8; 32]>, answers: std.sync.Channel<bool>, now: u64) needs { std.sys.Stdio } {
-    let answer = match try answers.try_recv() { .Ok(yes) => .Some(yes), .Err(_) => .None }
+    let answer: Option<bool> = match answers.try_recv() { .Ok(yes) => .Some(yes), .Err(_) => .None }
     let first = h.door.waits()
     if asked is .Some(who) {
         if first is .None || h.door.knocks[first ?? 0].who != who {
