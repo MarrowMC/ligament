@@ -6,7 +6,7 @@ namespace wire
 pub const WINDOW: u64 = 1_048_576
 /// Bytes a stream takes from its owner before the other side has them.
 pub const HELD: u64 = 524_288
-/// Holes in what arrived, at most. An honest sender has fewer packets than this on their way.
+/// Holes in what arrived, at most. A window of full packets cannot make as many.
 const HOLES: u64 = 1_024
 
 /// Who gave a stream up. Ours is kept until they have heard, and theirs until its owner has.
@@ -44,7 +44,6 @@ fn Stream.wants(s: Stream) -> Option<Span> {
     let to = if s.limit < s.end { s.limit } else if s.finished { s.end + 1 } else { s.end }
     if s.next < to { .Some(Span { from: s.next, to }) } else { .None }
 }
-
 
 fn Stream.heard(mut s: Stream, from: u64, to: u64) {
     if to <= s.out.base { return }

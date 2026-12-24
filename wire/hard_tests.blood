@@ -380,3 +380,17 @@ test "a handshake that fails leaves nothing behind it" {
     assert (try Dial.begin([5; 32], [0; 32], [6; 32], b"", b"", mut out)).is_err()
     assert out.is_empty()
 }
+test "a friend whose numbers leap, or only ever fall, is still answered" {
+    let out = std.bytes.Bytes.new()
+    let w = world(1, Weather {})
+    assert w.a.receive(sealed(w.b, 7u32, 0, [PING]), w.now)
+    assert w.a.receive(sealed(w.b, 7u32, PLACE_MAX - 1, [PING]), w.now)
+    assert w.a.send(mut out, w.now)
+    // Two hours in which the newest packet stays the newest.
+    for n in 0..360 {
+        w.now += 20_000 * MS
+        assert w.a.receive(sealed(w.b, 7u32, PLACE_MAX - 2 - n, [PING]), w.now)
+        while w.a.send(mut out, w.now) {}
+    }
+    assert w.a.stands(w.now)
+}
