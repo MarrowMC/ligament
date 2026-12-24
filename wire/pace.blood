@@ -8,7 +8,6 @@ const CWND_MIN: u64 = 2 * FULL
 const CWND_START: u64 = 12_000
 const CWND_MAX: u64 = 4_194_304
 const RTT_START: u64 = 200 * MS
-const VAR_START: u64 = 100 * MS
 /// Later packets that must have arrived before an earlier one counts as lost.
 const LATER: u64 = 3
 /// How long an acknowledgement may wait for a packet to travel with.
@@ -42,7 +41,7 @@ pub struct Pace {
     enough: u64 = std.u64.MAX
     flying: u64 = 0
     srtt: u64 = RTT_START
-    var: u64 = VAR_START
+    var: u64 = 100_000_000
     best: u64 = std.u64.MAX
     /// Packets sent before this say nothing about the road any more: a loss among them was answered,
     /// or they went another way.
@@ -59,7 +58,7 @@ fn Pace.fits(p: Pace) -> bool { p.flying + FULL <= p.cwnd }
 
 /// Learns from an answer that they held back for `held`.
 fn Pace.took(mut p: Pace, s: Sent, held: u64, now: u64) {
-    if s.at < p.since { return }
+    if !s.live || s.at < p.since { return }
     let raw = std.num.max(now.saturating_sub(s.at), 1)
     let first = p.best == std.u64.MAX
     p.best = std.num.min(p.best, raw)
@@ -95,8 +94,6 @@ fn Pace.lost(mut p: Pace, s: Sent, now: u64) {
     p.enough = p.cwnd
 }
 
-/// Out for longer than this while later ones arrived is lost.
-fn Pace.patience(p: Pace) -> u64 { std.num.max(p.srtt * 9 / 8, SLACK) }
 
 /// When to ask again if nothing is heard, or never.
 fn Pace.ask_at(p: Pace) -> u64 {

@@ -26,20 +26,22 @@ pub fn Keys.wipe(mut k: Keys) {
     std.mem.volatile_zero(mut k.recv)
 }
 
+priv fn hash(a: [u8], b: [u8], c: [u8]) -> [u8; 32] {
+    let h = std.crypto.Blake2s.new()
+    h.update(a)
+    h.update(b)
+    h.update(c)
+    h.finish()
+}
+
 // RFC 2104 over BLAKE2s. Noise asks for this and not for BLAKE2s's own keyed mode.
 priv fn hmac(key: [u8; 32], a: [u8], b: [u8]) -> [u8; 32] {
     let pad: [u8; 64] = [0x36; 64]
+    defer std.mem.volatile_zero(mut pad)
     for i in 0..KEY { pad[i] = pad[i] ^ key[i] }
-    let inner = std.crypto.Blake2s.new()
-    inner.update(pad)
-    inner.update(a)
-    inner.update(b)
-    for i in 0..pad.len() { pad[i] = pad[i] ^ 0x6au8 }
-    let outer = std.crypto.Blake2s.new()
-    outer.update(pad)
-    outer.update(inner.finish())
-    std.mem.volatile_zero(mut pad)
-    outer.finish()
+    let inner = hash(pad, a, b)
+    for x in mut pad { x = x ^ 0x6au8 }
+    hash(pad, inner, b"")
 }
 
 /// A counter as the cipher takes it: four zero bytes and the number, small end first.
@@ -61,12 +63,7 @@ priv fn talk(prologue: [u8], host: [u8; 32]) -> Talk {
     move t
 }
 
-priv fn said(mut t: Talk, bytes: [u8]) {
-    let b = std.crypto.Blake2s.new()
-    b.update(t.h)
-    b.update(bytes)
-    t.h = b.finish()
-}
+priv fn said(mut t: Talk, bytes: [u8]) { t.h = hash(t.h, bytes, b"") }
 
 /// Noise's HKDF: the chaining key and the key in use come out of the old one and `secret`. The
 /// invite's secret also goes into the hash of what was said.

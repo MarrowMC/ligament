@@ -47,8 +47,7 @@ priv fn Session.accept(mut s: Session, number: u64, frames: [u8], now: u64) -> b
             PADDING | PING => ()
             ACK => s.on_ack(mut r, frames, now)
             DATA | DATA_END => s.on_data(mut r, frames, kind == DATA_END)
-            GRANT => s.on_grant(mut r, frames)
-            DROP => s.on_drop(mut r, frames)
+            GRANT | DROP => s.on_word(mut r, frames, kind)
             BYE => s.over()
             _ => { r.fate = .Broken }
         }
@@ -96,21 +95,17 @@ priv fn Session.on_data(mut s: Session, mut r: Reader, frames: [u8], end: bool) 
     }
     let from = r.at
     r.at += len
-    if s.about(mut r, id) is .Some(i) {
-        r.fate = s.streams[i].arrive(at, frames[from..r.at], end)
-        if s.streams[i].over() { s.remove(i) }
-    }
+    let i = s.about(mut r, id) ?? return
+    r.fate = s.streams[i].arrive(at, frames[from..r.at], end)
+    if s.streams[i].over() { s.remove(i) }
 }
 
-priv fn Session.on_grant(mut s: Session, mut r: Reader, frames: [u8]) {
+priv fn Session.on_word(mut s: Session, mut r: Reader, frames: [u8], word: u8) {
     let id = take(mut r, frames, 2).to_u16()
-    let limit = take(mut r, frames, 8)
-    if s.about(mut r, id) is .Some(i) { s.streams[i].limit = std.num.max(s.streams[i].limit, limit) }
-}
-
-priv fn Session.on_drop(mut s: Session, mut r: Reader, frames: [u8]) {
-    let id = take(mut r, frames, 2).to_u16()
-    if s.about(mut r, id) is .Some(i) { if s.streams[i].dropped { s.remove(i) } else { s.streams[i].gone = true } }
+    let limit = if word == GRANT { take(mut r, frames, 8) } else { 0 }
+    let i = s.about(mut r, id) ?? return
+    s.streams[i].limit = std.num.max(s.streams[i].limit, limit)
+    if word == DROP { if s.streams[i].dropped { s.remove(i) } else { s.streams[i].gone = true } }
 }
 
 priv fn Session.on_ack(mut s: Session, mut r: Reader, frames: [u8], now: u64) {
@@ -120,7 +115,7 @@ priv fn Session.on_ack(mut s: Session, mut r: Reader, frames: [u8], now: u64) {
     // Nobody can have a packet that was never sent.
     if top >= s.count || n > ACK_SPANS { r.fate = .Broken }
     if !(r.fate is .Taken) { return }
-    if top >= s.first && s.flight[top & (s.flight.len() - 1)].live { s.pace.took(s.flight[top & (s.flight.len() - 1)], held, now) }
+    if top >= s.first { s.pace.took(s.flight[top & (s.flight.len() - 1)], held, now) }
     top += 1
     s.known = std.num.max(s.known, top)
     for _ in 0..n {
@@ -155,7 +150,8 @@ fn Session.sweep(mut s: Session, now: u64) {
     for k in s.first..s.known {
         let p = s.flight[k & (s.flight.len() - 1)]
         if !p.live { continue }
-        let until = p.at + s.pace.patience()
+        // Out for longer than an answer takes, while later ones arrived.
+        let until = p.at + std.num.max(s.pace.srtt * 9 / 8, SLACK)
         if s.known - k > LATER || until <= now { s.lose(k, now) } else { s.lost_at = std.num.min(s.lost_at, until) }
     }
     s.settle()

@@ -9,10 +9,10 @@ pub fn Session.send(mut s: Session, mut out: std.bytes.Bytes, now: u64) -> bool 
     let may = !s.leaving && (s.probes > 0 || (s.pace.fits() && now >= s.pace.next))
     let next: Option<u64> = if may { s.pick() } else { .None }
     let word: Option<u64> = if may { s.word() } else { .None }
-    let beat = s.ping || now >= s.said_at + HEARTBEAT
-    if !s.leaving && next is .None && word is .None && s.owe_at > now && !beat { return false }
-    if beat { s.rest() }
-
+    let quiet = next is .None && word is .None
+    let ping = quiet && (s.probes > 0 || now >= s.said_at + HEARTBEAT)
+    if quiet && !ping && !s.leaving && s.owe_at > now { return false }
+    if ping { s.rest() }
     let p = Sent { at: now }
     let plain = std.mem.take(mut s.scratch)
     plain.clear()
@@ -21,11 +21,10 @@ pub fn Session.send(mut s: Session, mut out: std.bytes.Bytes, now: u64) -> bool 
     if s.owed > 0 { s.put_ack(mut plain, now) }
     if word is .Some(i) { s.put_word(mut plain, i, mut p) }
     if next is .Some(i) { s.put_data(mut plain, i, mut p) }
-    if beat && !p.live {
+    if ping {
         plain.push_byte(PING)
         p.live = true
     }
-    s.ping = false
     s.seal(plain, mut out, mut p)
     s.scratch = move plain
     if s.leaving {
@@ -48,41 +47,28 @@ pub fn Session.due(s: Session, now: u64) -> u64 {
 priv fn Session.clocks(mut s: Session, now: u64) {
     if s.lost_at <= now { s.sweep(now) }
     if s.pace.ask_at() > now { return }
-    // Nothing was heard for too long. Two packets go whatever the window says, with the oldest
-    // things in them, and what they were in is not called lost yet.
+    // Nothing was heard for too long. Two packets go whatever the window says, with the oldest thing
+    // in the first, and what it was in is not called lost yet.
     s.pace.tries = std.num.min(s.pace.tries + 1, TRIES_MAX)
     if s.pace.tries == TRIES_MAX { s.pace.cwnd = CWND_MIN }
     s.pace.asked = now
     s.probes = 2
-    let n: u64 = 0
-    for k in s.first..s.count {
-        let p = s.flight[k & (s.flight.len() - 1)]
-        if !p.live { continue }
-        s.again(p)
-        n += 1
-        if n == 2 { break }
-    }
-    s.ping = s.pick() is .None && s.word() is .None
+    s.again(s.flight[s.first & (s.flight.len() - 1)])
 }
 
 /// The stream whose turn it is: the game's before files, and each in turn.
 priv fn Session.pick(s: Session) -> Option<u64> {
-    let n = s.streams.len()
-    let file: Option<u64> = .None
-    for k in 0..n {
-        let i = (s.turn + k) % n
-        if s.streams[i].wants() is .None { continue }
-        if !s.streams[i].bulk { return .Some(i) }
-        if file is .None { file = .Some(i) }
+    for bulk in [false, true] {
+        for k in 0..s.streams.len() {
+            let i = (s.turn + k) % s.streams.len()
+            if s.streams[i].bulk == bulk && s.streams[i].wants() is .Some(_) { return .Some(i) }
+        }
     }
-    file
+    .None
 }
 
 /// A stream that has something to say about itself.
-priv fn Session.word(s: Session) -> Option<u64> {
-    for i in 0..s.streams.len() { if s.streams[i].word != PADDING { return .Some(i) } }
-    .None
-}
+priv fn Session.word(s: Session) -> Option<u64> { s.streams.find_index({ t => t.word != PADDING }) }
 
 priv fn Session.put_ack(mut s: Session, mut out: std.bytes.Bytes, now: u64) {
     let len = s.seen.spans.len()
@@ -127,7 +113,8 @@ priv fn Session.put_data(mut s: Session, mut out: std.bytes.Bytes, i: u64, mut p
     out.push_u64_le(p.from)
     out.push_u16_le(len.to_u16())
     s.streams[i].out.take(p.from, len, mut out)
-    s.streams[i].sent(p.from, p.to)
+    s.streams[i].lost.cut(p.from, p.to)
+    s.streams[i].next = std.num.max(s.streams[i].next, p.to)
     s.turn = i + 1
 }
 

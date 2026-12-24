@@ -63,8 +63,8 @@ pub struct Session {
     known: u64 = 0
     pace: Pace = Pace {}
     lost_at: u64 = std.u64.MAX
+    /// Packets that may go whatever the window says, to find out if anyone is there.
     probes: u64 = 0
-    ping: bool = false
 
     // Packets that arrived.
     seen: Runs = Runs {}
@@ -88,10 +88,7 @@ pub fn Session.new(move keys: Keys, theirs: u32, dialled: bool, now: u64) -> Ses
     Session { keys: move keys, theirs, mine, expected, newest_at: now, heard_at: now, said_at: now, scratch: std.bytes.Bytes.new() }
 }
 
-fn Session.find(s: Session, id: u16) -> Option<u64> {
-    for i in 0..s.streams.len() { if s.streams[i].id == id { return .Some(i) } }
-    .None
-}
+fn Session.find(s: Session, id: u16) -> Option<u64> { s.streams.find_index({ t => t.id == id }) }
 
 /// Opens a stream, or nothing if too many are open. The other side hears of it with its first byte.
 pub fn Session.open(mut s: Session, bulk: bool) -> Option<u16> {
@@ -183,16 +180,10 @@ fn Session.rest(mut s: Session) {
     if s.first < s.count { return }
     s.flight = []
     s.scratch = std.bytes.Bytes.new()
-    for t in move std.mem.take(mut s.streams) {
-        if t.out.base >= t.end {
-            t.out.bytes = []
-            t.acked = Runs {}
-            t.lost = Runs {}
-        }
-        if t.got.spans.is_empty() {
-            t.in_.bytes = []
-            t.got = Runs {}
-        }
-        s.streams.push(move t)
+    for t in mut s.streams {
+        if t.out.base >= t.end { t.out.bytes = [] }
+        if t.got.spans.is_empty() { t.in_.bytes = [] }
     }
+    // A copy has no room to spare in any of its lists.
+    s.streams = s.streams.clone()
 }

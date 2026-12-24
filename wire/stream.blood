@@ -45,10 +45,6 @@ fn Stream.wants(s: Stream) -> Option<Span> {
     if s.next < to { .Some(Span { from: s.next, to }) } else { .None }
 }
 
-fn Stream.sent(mut s: Stream, from: u64, to: u64) {
-    s.lost.cut(from, to)
-    s.next = std.num.max(s.next, to)
-}
 
 fn Stream.heard(mut s: Stream, from: u64, to: u64) {
     if to <= s.out.base { return }
