@@ -167,7 +167,6 @@ test "what a friend acknowledges with holes is sorted out in no time" {
         for _ in 0..8 { frames.push_u32_le(1u32); frames.push_u32_le(1u32) }
         assert w.a.receive(sealed(w.b, 7u32, n, frames), w.now)
     }
-    dbg((std.perf.now_ns() - began) / 1_000)
     assert std.perf.now_ns() - began < 1_000 * MS
 }
 
@@ -224,7 +223,6 @@ test "an owner who wakes late still fills the road" {
         got += w.b.read(id, mut sink, WINDOW)
         assert w.now - from < 60_000 * MS
     }
-    dbg((w.now - from) / MS)
     assert w.now - from < 2_500 * MS
 }
 
@@ -257,4 +255,17 @@ test "once the handshake is done no second answer is taken" {
     let fake = Knock { who: public, t: d.t.clone(), e: public }
     let _ = fake.answer(psk, [8; 32], b"", mut forged)?
     assert (try d.finish(psk, forged, mut none)).is_err()
+}
+
+test "a road that answers nothing is asked again and again until the session ends" {
+    let w = world(1, Weather {})
+    let id = w.a.open(false) ?? 99u16
+    let _ = w.a.write(id, b"anybody?")
+    let rounds: u64 = 0
+    while w.a.due(w.now) != std.u64.MAX {
+        w.now = w.a.due(w.now)
+        let _ = hand_over(mut w.a, mut w.b, w.now, 99)
+        rounds += 1
+    }
+    assert rounds >= 8 && rounds < 20
 }

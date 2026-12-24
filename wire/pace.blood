@@ -15,10 +15,12 @@ const LATER: u64 = 3
 const ACK_WAIT: u64 = 5 * MS
 /// What a timer may be late by, here and there.
 const SLACK: u64 = 8 * MS
-/// Doublings of the wait for an answer, at most.
-const TRIES_MAX: u64 = 6
-/// A sender that was idle may catch up this much at once.
-const BURST: u64 = 2 * MS
+/// Doublings of the wait for an answer, at most. With more, a bad road would get a handful of tries
+/// before `SILENCE` ends it.
+const TRIES_MAX: u64 = 3
+/// A sender may catch up on this much at once. The clock of Windows ticks every 16 ms, and a sender
+/// that wakes no more often still has to fill the road.
+const BURST: u64 = 16 * MS
 
 /// What was in a packet, for when it is known to have arrived or to be lost.
 @derive(Copy) pub struct Sent {
@@ -27,22 +29,23 @@ const BURST: u64 = 2 * MS
     from: u64 = 0
     to: u64 = 0
     stream: u16 = 0
+    /// It said `word`, a `GRANT` or a `DROP`, about this one.
+    about: u16 = 0
+    word: u8 = PADDING
     /// It counts, and its fate is not known yet.
     live: bool = false
-    /// It granted room on, or gave up, `about`.
-    about: u16 = 0
-    granted: bool = false
-    dropped: bool = false
 }
 
 pub struct Pace {
-    cwnd: u64 = 12_000
+    cwnd: u64 = CWND_START
+    /// Where doubling the window ends.
     enough: u64 = std.u64.MAX
     flying: u64 = 0
-    srtt: u64 = 200_000_000
-    var: u64 = 100_000_000
+    srtt: u64 = RTT_START
+    var: u64 = VAR_START
     best: u64 = std.u64.MAX
-    /// Losses of packets sent before this were already answered.
+    /// Packets sent before this say nothing about the road any more: a loss among them was answered,
+    /// or they went another way.
     since: u64 = 0
     /// When the next packet may go.
     next: u64 = 0
@@ -51,17 +54,20 @@ pub struct Pace {
     tries: u64 = 0
 }
 
-fn Pace.took(mut p: Pace, took: u64) {
-    let rtt = std.num.max(took, 1)
-    if p.best == std.u64.MAX {
-        p.srtt = rtt
-        p.var = rtt / 2
-    } else {
-        let off = if rtt > p.srtt { rtt - p.srtt } else { p.srtt - rtt }
-        p.var = (p.var * 3 + off) / 4
-        p.srtt = (p.srtt * 7 + rtt) / 8
-    }
-    p.best = std.num.min(p.best, rtt)
+/// Whether one more packet fits the window.
+fn Pace.fits(p: Pace) -> bool { p.flying + FULL <= p.cwnd }
+
+/// Learns from an answer that they held back for `held`.
+fn Pace.took(mut p: Pace, s: Sent, held: u64, now: u64) {
+    if s.at < p.since { return }
+    let raw = std.num.max(now.saturating_sub(s.at), 1)
+    let first = p.best == std.u64.MAX
+    p.best = std.num.min(p.best, raw)
+    // They may say anything about `held`, but no answer is faster than the fastest.
+    let rtt = if raw >= p.best + held { raw - held } else { raw }
+    let off = if rtt > p.srtt { rtt - p.srtt } else { p.srtt - rtt }
+    p.var = if first { rtt / 2 } else { (p.var * 3 + off) / 4 }
+    p.srtt = if first { rtt } else { (p.srtt * 7 + rtt) / 8 }
     // Answers taking half as long again means a queue is filling. Doubling on would only spill it.
     if p.cwnd < p.enough && p.srtt > p.best + std.num.max(p.best / 2, 10 * MS) { p.enough = p.cwnd }
 }
@@ -70,13 +76,13 @@ fn Pace.went(mut p: Pace, size: u64, now: u64) {
     p.flying += size
     p.asked = now
     // A quarter faster than the window needs, so that pacing is never what holds it back.
-    let from = if now > BURST { std.num.max(p.next, now - BURST) } else { p.next }
-    p.next = from + size * p.srtt * 4 / (p.cwnd * 5)
+    p.next = std.num.max(p.next, now.saturating_sub(BURST)) + size * p.srtt * 4 / (p.cwnd * 5)
 }
 
 fn Pace.arrived(mut p: Pace, s: Sent) {
     let full = p.flying * 2 >= p.cwnd
     p.flying -= s.size
+    p.tries = 0
     if s.at < p.since || !full { return }
     p.cwnd = std.num.min(CWND_MAX, p.cwnd + if p.cwnd < p.enough { s.size } else { std.num.max(FULL * s.size / p.cwnd, 1) })
 }
@@ -100,12 +106,5 @@ fn Pace.ask_at(p: Pace) -> u64 {
 
 /// The road changed, so all that was known of it is worthless.
 fn Pace.forget(mut p: Pace, now: u64) {
-    p.cwnd = std.num.min(p.cwnd, CWND_START)
-    p.enough = std.u64.MAX
-    p.srtt = RTT_START
-    p.var = VAR_START
-    p.best = std.u64.MAX
-    p.since = now
-    p.next = now
-    p.tries = 0
+    p = Pace { cwnd: std.num.min(p.cwnd, CWND_START), flying: p.flying, asked: p.asked, since: now, next: now }
 }

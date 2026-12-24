@@ -17,7 +17,6 @@ pub const DIAL_OVER: u64 = 96
 pub const ANSWER_OVER: u64 = 48
 
 const NAME: str = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s"
-const BLOCK: u64 = 64
 
 /// What both hold afterwards. One side's `send` is the other's `recv`, and `hash` names the session.
 pub struct Keys { pub send: [u8; 32], pub recv: [u8; 32], pub hash: [u8; 32] }
@@ -35,11 +34,10 @@ priv fn hmac(key: [u8; 32], a: [u8], b: [u8]) -> [u8; 32] {
     inner.update(pad)
     inner.update(a)
     inner.update(b)
-    let mid = inner.finish()
-    for i in 0..BLOCK { pad[i] = pad[i] ^ 0x6au8 }
+    for i in 0..pad.len() { pad[i] = pad[i] ^ 0x6au8 }
     let outer = std.crypto.Blake2s.new()
     outer.update(pad)
-    outer.update(mid)
+    outer.update(inner.finish())
     std.mem.volatile_zero(mut pad)
     outer.finish()
 }
@@ -51,7 +49,8 @@ priv fn hmac(key: [u8; 32], a: [u8], b: [u8]) -> [u8; 32] {
     out
 }
 
-/// The running state of both sides: what was derived, what was said and the key in use.
+/// The running state of both sides: what was derived, what was said and the key in use. `n` is only
+/// zero here between two steps of a message, or once it was wiped.
 priv struct Talk { ck: [u8; 32], h: [u8; 32], k: [u8; 32], n: u64 }
 
 priv fn talk(prologue: [u8], host: [u8; 32]) -> Talk {
@@ -69,20 +68,17 @@ priv fn said(mut t: Talk, bytes: [u8]) {
     t.h = b.finish()
 }
 
-priv fn mix(mut t: Talk, secret: [u8]) {
+/// Noise's HKDF: the chaining key and the key in use come out of the old one and `secret`. The
+/// invite's secret also goes into the hash of what was said.
+priv fn mix(mut t: Talk, secret: [u8], psk: bool) {
     let temp = hmac(t.ck, secret, b"")
     t.ck = hmac(temp, b"\x01", b"")
     t.k = hmac(temp, t.ck, b"\x02")
-    t.n = 0
-    std.mem.volatile_zero(mut temp)
-}
-
-priv fn mix_psk(mut t: Talk, psk: [u8; 32]) {
-    let temp = hmac(t.ck, psk, b"")
-    t.ck = hmac(temp, b"\x01", b"")
-    let hash = hmac(temp, t.ck, b"\x02")
-    t.k = hmac(temp, hash, b"\x03")
-    said(mut t, hash)
+    if psk {
+        let hash = t.k
+        said(mut t, hash)
+        t.k = hmac(temp, hash, b"\x03")
+    }
     t.n = 0
     std.mem.volatile_zero(mut temp)
 }
@@ -91,14 +87,14 @@ priv fn mix_dh(mut t: Talk, mine: [u8; 32], theirs: [u8; 32]) fails { Refused } 
     let shared: [u8; 32] = [0; 32]
     defer std.mem.volatile_zero(mut shared)
     std.crypto.x25519_shared_into(mine, theirs, mut shared) ?? fail Refused {}
-    mix(mut t, shared)
+    mix(mut t, shared, false)
 }
 
 priv fn seal(mut t: Talk, plain: [u8], mut out: std.bytes.Bytes) fails { Refused } {
     let from = out.len()
     std.crypto.chacha20_poly1305_seal(t.k, nonce_of(t.n), t.h, plain, mut out) ?? fail Refused {}
     t.n += 1
-    said(mut t, out.view_of()[from..out.len()])
+    said(mut t, out.view_of()[from..])
 }
 
 priv fn open(mut t: Talk, sealed: [u8], mut out: std.bytes.Bytes) fails { Refused } {
@@ -108,22 +104,21 @@ priv fn open(mut t: Talk, sealed: [u8], mut out: std.bytes.Bytes) fails { Refuse
 }
 
 priv fn split(mut t: Talk, dialled: bool) -> Keys {
-    let temp = hmac(t.ck, b"", b"")
-    let first = hmac(temp, b"\x01", b"")
-    let second = hmac(temp, first, b"\x02")
-    std.mem.volatile_zero(mut temp)
+    mix(mut t, b"", false)
+    let (send, recv) = if dialled { (t.ck, t.k) } else { (t.k, t.ck) }
     wipe(mut t)
-    if dialled { Keys { send: first, recv: second, hash: t.h } } else { Keys { send: second, recv: first, hash: t.h } }
+    Keys { send, recv, hash: t.h }
 }
 
 priv fn wipe(mut t: Talk) {
     std.mem.volatile_zero(mut t.ck)
     std.mem.volatile_zero(mut t.k)
+    t.n = 0
 }
 
 priv fn key_at(bytes: [u8], at: u64) -> [u8; 32] {
     let out: [u8; 32] = [0; 32]
-    for i in 0..KEY { out[i] = bytes[at + i] }
+    let _ = std.slice.copy_bytes(mut out, bytes[at..at + KEY])
     out
 }
 
@@ -136,7 +131,7 @@ pub fn Dial.begin(mine: [u8; 32], host: [u8; 32], once: [u8; 32], prologue: [u8]
     let e = std.crypto.x25519_public(once)
     out.push_bytes(e)
     said(mut t, e)
-    mix(mut t, e)
+    mix(mut t, e, false)
     mix_dh(mut t, once, host)?
     seal(mut t, std.crypto.x25519_public(mine), mut out)?
     mix_dh(mut t, mine, host)?
@@ -145,17 +140,18 @@ pub fn Dial.begin(mine: [u8; 32], host: [u8; 32], once: [u8; 32], prologue: [u8]
 }
 
 /// Reads the answer. Its payload is added to `out`, and the keys are only given if all of it holds.
+/// They are given once: what is left then is known to all, and would take a forged answer.
 pub fn Dial.finish(mut d: Dial, psk: [u8; 32], answer: [u8], mut out: std.bytes.Bytes) -> Keys fails { Refused } {
-    if answer.len() < ANSWER_OVER { fail Refused {} }
+    if d.t.n == 0 || answer.len() < ANSWER_OVER { fail Refused {} }
     // A forged answer must not spoil the handshake for the real one, so this works on a copy.
     let t = d.t.clone()
     defer wipe(mut t)
     let e = key_at(answer, 0)
     said(mut t, e)
-    mix(mut t, e)
+    mix(mut t, e, false)
     mix_dh(mut t, d.once, e)?
     mix_dh(mut t, d.mine, e)?
-    mix_psk(mut t, psk)
+    mix(mut t, psk, true)
     open(mut t, answer[KEY..], mut out)?
     d.wipe()
     split(mut t, true)
@@ -170,13 +166,15 @@ pub fn Dial.wipe(mut d: Dial) {
 /// The side that was dialled, once it knows who is asking and before it has said yes.
 pub struct Knock { pub who: [u8; 32], priv t: Talk, priv e: [u8; 32] }
 
-/// Reads a first message and adds its payload to `out`.
+/// Reads a first message and adds its payload to `out`. Whoever records one can send it again, so
+/// the payload has to say what makes it new.
 pub fn Knock.read(mine: [u8; 32], prologue: [u8], message: [u8], mut out: std.bytes.Bytes) -> Knock fails { Refused } {
     if message.len() < DIAL_OVER { fail Refused {} }
     let t = talk(prologue, std.crypto.x25519_public(mine))
+    errdefer wipe(mut t)
     let e = key_at(message, 0)
     said(mut t, e)
-    mix(mut t, e)
+    mix(mut t, e, false)
     mix_dh(mut t, mine, e)?
     let name = std.bytes.Bytes.with_capacity(KEY)
     open(mut t, message[KEY..KEY * 2 + TAG], mut name)?
@@ -191,10 +189,13 @@ pub fn Knock.answer(mut k: Knock, psk: [u8; 32], once: [u8; 32], payload: [u8], 
     let e = std.crypto.x25519_public(once)
     out.push_bytes(e)
     said(mut k.t, e)
-    mix(mut k.t, e)
+    mix(mut k.t, e, false)
     mix_dh(mut k.t, once, k.e)?
     mix_dh(mut k.t, once, k.who)?
-    mix_psk(mut k.t, psk)
+    mix(mut k.t, psk, true)
     seal(mut k.t, payload, mut out)?
     split(mut k.t, false)
 }
+
+/// For one that is not let in.
+pub fn Knock.wipe(mut k: Knock) { wipe(mut k.t) }

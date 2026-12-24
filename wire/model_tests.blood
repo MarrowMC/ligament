@@ -1,0 +1,136 @@
+/// Two people who open, write, finish, read slowly, give up and fall idle at random, over a road that
+/// changes under them. What they wrote is what is known; the sessions have to agree with it.
+namespace wire
+
+/// One way through a stream.
+@derive(Copy) priv struct Pipe { wrote: u64 = 0, read: u64 = 0 }
+
+priv struct Line { id: u16, there: Pipe = Pipe {}, back: Pipe = Pipe {}, dropped: bool = false }
+
+priv fn byte_at(id: u16, at: u64) -> u8 { pattern(at + id.to_u64() * 977) }
+
+priv fn write_some(mut s: Session, mut p: Pipe, id: u16, most: u64) {
+    let room = s.room(id)
+    let data = [byte_at(id, p.wrote + k) for k in 0..most]
+    let n = s.write(id, data)
+    assert n == std.num.min(room, most)
+    p.wrote += n
+}
+
+priv fn read_some(mut s: Session, mut p: Pipe, id: u16, most: u64) {
+    let out = std.bytes.Bytes.new()
+    let ready = s.ready(id)
+    let n = s.read(id, mut out, most)
+    assert n == std.num.min(ready, most) && n == out.len()
+    assert (for k in 0..n { if out.view_of()[k] != byte_at(id, p.read + k) { break false } } else { true })
+    p.read += n
+}
+
+/// What has to be true of a session at any moment.
+priv fn check_sound(s: Session) {
+    let flying: u64 = 0
+    for k in s.first..s.count { if s.flight[k & (s.flight.len() - 1)].live { flying += s.flight[k & (s.flight.len() - 1)].size } }
+    assert s.pace.flying == flying
+    assert s.pace.cwnd >= CWND_MIN && s.pace.cwnd <= CWND_MAX
+    assert s.flight.len() <= FLIGHT_MAX && s.streams.len() <= 2 * STREAMS && s.seen.spans.len() <= SEEN_MAX
+    for t in s.streams {
+        assert t.got.spans.len() <= HOLES + 1
+        assert t.out.bytes.len() <= HELD && t.in_.bytes.len() <= WINDOW
+        assert t.next <= t.end + 1 && t.next <= t.limit + 1
+    }
+}
+
+/// Closes what the other side gave up, as an owner has to.
+priv fn let_go(mut s: Session) {
+    let ids: Vec<u16> = []
+    s.open_streams(mut ids)
+    for id in ids { if s.flow(id) is .Gone { s.drop(id) } }
+}
+
+priv fn any_weather(mut rng: std.rand.Rng) -> Weather {
+    let narrow = rng.below(3) == 0
+    Weather {
+        loss: if rng.below(3) == 0 { rng.below(400) } else { rng.below(30) }
+        twice: rng.below(100)
+        delay: (1 + rng.below(120)) * MS
+        jitter: rng.below(40) * MS
+        width: if narrow { 60_000 + rng.below(2_000_000) } else { 0 }
+        queue: if narrow { 10_000 + rng.below(100_000) } else { 0 }
+    }
+}
+
+priv fn live_a_life(seed: u64) {
+    let w = world(seed, Weather {})
+    w.weather = any_weather(mut w.rng)
+    let lines: Vec<Line> = []
+    for _ in 0..150 {
+        let act = w.rng.below(16)
+        let by_a = w.rng.below(2) == 0
+        if act < 2 {
+            let bulk = w.rng.below(2) == 0
+            let id = if by_a { w.a.open(bulk) } else { w.b.open(bulk) }
+            if id is .Some(id) { lines.push(Line { id }) }
+        } else if act == 2 {
+            w.weather = any_weather(mut w.rng)
+            if w.rng.below(2) == 0 {
+                w.a.moved(w.now)
+                w.b.moved(w.now)
+            }
+        } else if act == 3 {
+            let until = w.now + w.rng.below(20_000) * MS
+            while step(mut w, until) {}
+        } else if act < 6 {
+            for _ in 0..w.rng.below(60) { let _ = step(mut w, w.now + 100 * MS) }
+        } else if !lines.is_empty() {
+            let i = w.rng.below(lines.len())
+            let id = lines[i].id
+            let most = if w.rng.below(4) == 0 { w.rng.below(300_000) } else { w.rng.below(300) }
+            if act < 10 {
+                if by_a { write_some(mut w.a, mut lines[i].there, id, most) } else { write_some(mut w.b, mut lines[i].back, id, most) }
+            } else if act < 14 {
+                if by_a { read_some(mut w.a, mut lines[i].back, id, most) } else { read_some(mut w.b, mut lines[i].there, id, most) }
+            } else if act == 14 {
+                if by_a { w.a.finish(id) } else { w.b.finish(id) }
+            } else if w.rng.below(3) == 0 {
+                if by_a { w.a.drop(id) } else { w.b.drop(id) }
+                lines[i].dropped = true
+            }
+        }
+        let _ = step(mut w, w.now + 1_000 * MS)
+        check_sound(w.a)
+        check_sound(w.b)
+        assert w.a.stands(w.now) && w.b.stands(w.now)
+    }
+
+    // Everybody finishes and reads to the end. Then nothing may be left on either side.
+    w.weather.loss = std.num.min(w.weather.loss, 100)
+    let steps: u64 = 0
+    while !(w.a.streams.is_empty() && w.b.streams.is_empty() && w.a.pace.flying + w.b.pace.flying == 0) {
+        for line in mut lines {
+            let id = line.id
+            w.a.finish(id)
+            w.b.finish(id)
+            read_some(mut w.a, mut line.back, id, WINDOW)
+            read_some(mut w.b, mut line.there, id, WINDOW)
+        }
+        let_go(mut w.a)
+        let_go(mut w.b)
+        let _ = step(mut w, w.now + 60_000 * MS)
+        steps += 1
+        assert steps < 60_000
+        assert w.a.stands(w.now) && w.b.stands(w.now)
+    }
+    for line in lines {
+        if line.dropped { continue }
+        assert line.there.read == line.there.wrote
+        assert line.back.read == line.back.wrote
+        assert w.a.flow(line.id) is .Ended
+        assert w.b.flow(line.id) is .Ended
+    }
+    check_sound(w.a)
+    check_sound(w.b)
+}
+
+test "two people who do anything at all over any road lose no byte and leave nothing behind" (seed: u64) {
+    for round in 0..40 { live_a_life(seed * 1_000 + round) }
+}

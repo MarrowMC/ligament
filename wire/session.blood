@@ -14,7 +14,8 @@ pub const HEAD: u64 = 16
 /// The largest datagram. IPv6 promises to carry 1,280 bytes in one piece, headers and all.
 pub const DATAGRAM: u64 = FULL
 pub const KIND: u8 = 4u8
-/// Open streams at once, from both sides together.
+/// Streams are opened up to this many at once, from both sides together. The two may do so in the
+/// same moment, and one hears later than the other that a stream is over, so twice as many are held.
 pub const STREAMS: u64 = 32
 /// Without a packet from the other side for this long, they are gone.
 pub const SILENCE: u64 = 30_000 * MS
@@ -31,21 +32,25 @@ const PING: u8 = 6u8
 const BYE: u8 = 7u8
 
 const DATA_HEAD: u64 = 13
-const ACK_HEAD: u64 = 14
 const ACK_SPANS: u64 = 16
 /// Runs of arrived packets remembered. Anything older than the oldest is refused.
 const SEEN_MAX: u64 = 64
 /// No place in a stream reaches this, so adding a length to one cannot overflow.
 const PLACE_MAX: u64 = 4_611_686_018_427_387_904
-const FLIGHT_MIN: u64 = 64
+/// Stream numbers end here.
+const ID_MAX: u16 = 65_534
+/// Packets remembered until their fate is known. The oldest is lost if there are more.
+const FLIGHT_MAX: u64 = 8_192
+const FLIGHT_MIN: u64 = 16
+/// Nobody answers a goodbye, so it is said more than once.
+const BYES: u64 = 3
 
 pub struct Session {
     keys: Keys
     /// Their number for this session.
     theirs: u32
-    dialled: bool
     streams: Vec<Stream> = []
-    /// The next stream we open, and the next we expect of them.
+    /// The next stream we open, and the next we expect of them. One is even, the other odd.
     mine: u16
     expected: u16
     turn: u64 = 0
@@ -71,25 +76,17 @@ pub struct Session {
     heard_at: u64
     said_at: u64
     leaving: bool = false
-    left: bool = false
-    /// Frames before they are sealed, and after they are opened.
-    plain: std.bytes.Bytes
-    clear: std.bytes.Bytes
+    /// Goodbyes still to say. After the last, theirs or ours, it is over.
+    byes: u64 = BYES
+    /// Frames before they are sealed or after they are opened.
+    scratch: std.bytes.Bytes
 }
 
 /// `theirs` is the number the other side gave this session in the handshake.
 pub fn Session.new(move keys: Keys, theirs: u32, dialled: bool, now: u64) -> Session {
-    Session {
-        keys: move keys, theirs, dialled
-        mine: if dialled { 0u16 } else { 1u16 }
-        expected: if dialled { 1u16 } else { 0u16 }
-        newest_at: now, heard_at: now, said_at: now
-        plain: std.bytes.Bytes.with_capacity(DATAGRAM)
-        clear: std.bytes.Bytes.with_capacity(DATAGRAM)
-    }
+    let (mine, expected): (u16, u16) = if dialled { (0, 1) } else { (1, 0) }
+    Session { keys: move keys, theirs, mine, expected, newest_at: now, heard_at: now, said_at: now, scratch: std.bytes.Bytes.new() }
 }
-
-// What the owner does with it.
 
 fn Session.find(s: Session, id: u16) -> Option<u64> {
     for i in 0..s.streams.len() { if s.streams[i].id == id { return .Some(i) } }
@@ -98,7 +95,7 @@ fn Session.find(s: Session, id: u16) -> Option<u64> {
 
 /// Opens a stream, or nothing if too many are open. The other side hears of it with its first byte.
 pub fn Session.open(mut s: Session, bulk: bool) -> Option<u16> {
-    if s.streams.len() >= STREAMS || s.mine >= 65_534u16 || s.leaving || s.left { return .None }
+    if s.streams.len() >= STREAMS || s.mine >= ID_MAX || s.leaving || s.byes == 0 { return .None }
     let id = s.mine
     s.mine += 2u16
     s.streams.push(Stream { id, bulk })
@@ -122,34 +119,35 @@ pub fn Session.read(mut s: Session, id: u16, mut out: std.bytes.Bytes, max: u64)
     n
 }
 
-/// Gives a stream up, both ways, whatever is still under way.
+/// Gives a stream up, both ways, with whatever is still in it. One the other side gave up is open
+/// until this is called.
 pub fn Session.drop(mut s: Session, id: u16) {
     let i = s.find(id) ?? return
-    if s.streams[i].gone { return s.remove(i) }
-    s.streams[i].dropped = true
-    s.streams[i].say = true
+    if s.streams[i].gone { s.remove(i) } else { s.streams[i] = Stream { id, dropped: true, word: DROP } }
 }
 
 @derive(Copy, Eq, Show) pub enum Flow {
     /// It may bring more.
     More
-    /// They finished it and all of it was read.
+    /// They finished it and all of it was read. It stays so after the stream is closed.
     Ended
-    /// They gave it up, or it is not open.
+    /// It was given up, or never was.
     Gone
 }
 
 pub fn Session.flow(s: Session, id: u16) -> Flow {
-    let i = s.find(id) ?? return .Gone
+    let next = if id & 1 == s.mine & 1 { s.mine } else { s.expected }
+    let i = s.find(id) ?? return if id < next { .Ended } else { .Gone }
     if s.streams[i].gone || s.streams[i].dropped { .Gone } else if s.streams[i].ended() { .Ended } else { .More }
 }
 
-/// Bytes that `write` would take now, and that `read` would give.
+/// Bytes that `write` would take now.
 pub fn Session.room(s: Session, id: u16) -> u64 {
     let i = s.find(id) ?? return 0
-    if s.streams[i].finished { 0 } else { HELD - (s.streams[i].end - s.streams[i].out.base) }
+    s.streams[i].room()
 }
 
+/// Bytes that `read` would give now.
 pub fn Session.ready(s: Session, id: u16) -> u64 {
     let i = s.find(id) ?? return 0
     s.streams[i].whole() - s.streams[i].in_.base
@@ -161,11 +159,11 @@ pub fn Session.open_streams(s: Session, mut out: Vec<u16>) {
     for t in s.streams { if !t.dropped { out.push(t.id) } }
 }
 
-/// Says goodbye with the next packet, and takes nothing more.
+/// Says goodbye with the next packet. What was not sent before that never is.
 pub fn Session.leave(mut s: Session) { s.leaving = true }
 
 /// Whether it still stands. Once it does not, it never will again.
-pub fn Session.stands(s: Session, now: u64) -> bool { !s.left && now < s.heard_at + SILENCE }
+pub fn Session.stands(s: Session, now: u64) -> bool { s.byes > 0 && now < s.heard_at + SILENCE }
 
 /// How long an answer takes, as far as is known, in nanoseconds.
 pub fn Session.delay(s: Session) -> u64 { s.pace.srtt }
@@ -174,3 +172,27 @@ pub fn Session.delay(s: Session) -> u64 { s.pace.srtt }
 pub fn Session.moved(mut s: Session, now: u64) { s.pace.forget(now) }
 
 fn Session.remove(mut s: Session, i: u64) { let _ = s.streams.remove(i) ?? return }
+
+fn Session.over(mut s: Session) {
+    s.byes = 0
+    s.keys.wipe()
+}
+
+/// Gives back the memory that only a busy stretch needed. A session is idle most of its life.
+fn Session.rest(mut s: Session) {
+    if s.first < s.count { return }
+    s.flight = []
+    s.scratch = std.bytes.Bytes.new()
+    for t in move std.mem.take(mut s.streams) {
+        if t.out.base >= t.end {
+            t.out.bytes = []
+            t.acked = Runs {}
+            t.lost = Runs {}
+        }
+        if t.got.spans.is_empty() {
+            t.in_.bytes = []
+            t.got = Runs {}
+        }
+        s.streams.push(move t)
+    }
+}
