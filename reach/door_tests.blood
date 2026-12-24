@@ -67,7 +67,7 @@ test "a new device waits for the owner, and one that was let in is not asked abo
     s.run(20)
     // Still waiting, and asked about once.
     assert !s.is_in(g) && s.guests[g].node.over is .None
-    assert s.host.door.knocks.len() == 1 && s.host.node.events.len() == 1
+    assert s.host.door.knocks.len() == 1
     // A name cannot steer a terminal.
     assert s.host.door.knocks[0].name == "Ada[2J"
     s.decide(true)

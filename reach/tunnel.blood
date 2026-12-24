@@ -1,0 +1,186 @@
+/// The game's own connections, carried over a friend's streams, one stream for each. The friend's game
+/// connects to a port on their machine, and here the host's opened world is connected to on ours.
+///
+/// Nothing piles up: what the game sends is only read when the stream has room, and a stream is only
+/// read when the game took what came before, which is what lets the other side send more.
+namespace reach
+
+const LISTENER: u64 = 1
+const CHUNK: u64 = 16_384
+/// Chunks for one connection before the next has its turn.
+const CHUNKS: u64 = 16
+
+/// One of the game's connections and its stream.
+priv struct Pipe {
+    fd: i32
+    token: u64
+    peer: u32
+    id: u16
+    connecting: bool = false
+    /// Whether the socket has something, or room, as far as we know.
+    can_read: bool = true
+    can_write: bool = true
+    /// The game said all it will, and the friend's did.
+    read_all: bool = false
+    gave_all: bool = false
+    /// On its way to the game, from `at` on.
+    out: std.bytes.Bytes
+    at: u64 = 0
+    /// What the poller looks for: 1 to read, 2 to write.
+    watched: u64 = 0
+}
+
+pub struct Tunnel {
+    /// Where the opened world is, for a host.
+    game: Option<std.sys.SocketAddr> = .None
+    /// Where the game can connect, for a guest.
+    listener: Option<i32> = .None
+    pub port: u16 = 0
+    pipes: Vec<Pipe> = []
+    token: u64 = 2
+    piece: std.bytes.Bytes
+    ids: Vec<u16> = []
+    /// Someone's turn ended before they were done.
+    more: bool = false
+}
+
+/// For a host: friends come out at a world that was opened on this port.
+pub fn Tunnel.to_game(port: u16) -> Tunnel { Tunnel { game: .Some(std.sys.SocketAddr.localhost(port)), piece: std.bytes.Bytes.with_capacity(CHUNK) } }
+
+/// For a guest: a port on this machine only, `port` if it is free.
+pub fn Tunnel.for_game(port: u16) -> Tunnel needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {}) ?? std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+    let got = std.sys.Net.local_port(fd) ?? port
+    let raw = std.os.into_raw(move fd)
+    set_nonblocking(raw)?
+    Tunnel { listener: .Some(raw), port: got, piece: std.bytes.Bytes.with_capacity(CHUNK) }
+}
+
+/// Moves what can be moved between the game's connections and the friends' streams.
+pub fn Live.pump(mut l: Live, mut n: Node) needs { std.sys.Net, std.sys.Poll } {
+    l.tunnel.more = false
+    for e in l.ready {
+        for p in mut l.tunnel.pipes {
+            if p.token != e.token.raw { continue }
+            // Trouble shows itself to whoever reads or writes next.
+            p.can_read = p.can_read || e.readable || e.hangup || e.error
+            p.can_write = p.can_write || e.writable || e.hangup || e.error
+        }
+    }
+    l.ready.clear()
+    for k in 0..n.peers.len() { if n.peers[k].arrived { l.greet(mut n.peers[k]) } }
+    let i: u64 = 0
+    while i < l.tunnel.pipes.len() {
+        let peer = l.tunnel.pipes[i].peer
+        let k = n.peers.find_index({ p => p.number == peer })
+        let goes = if k is .Some(k) { l.tunnel.pipes[i].flow(mut n.peers[k].session, mut l.tunnel.piece, mut l.tunnel.more) } else { false }
+        if goes && l.watch(i) { i += 1; continue }
+        let p = l.tunnel.pipes.try_remove(i) ?? return
+        // Of a stream that ended both ways this drops nothing.
+        if k is .Some(k) && !(p.read_all && p.gave_all) { n.peers[k].session.drop(p.id) }
+        std.sys.Poll.deregister(mut l.poll, p.fd) ?? ()
+        close(p.fd)
+    }
+}
+
+/// New connections: what the game opened here, or the streams a friend opened there.
+priv fn Live.greet(mut l: Live, mut p: Peer) needs { std.sys.Net } {
+    if l.tunnel.listener is .Some(raw) {
+        while l.accept(raw) is .Some(fd) {
+            if p.session.open(false) is .Some(id) { l.join(fd, p.number, id, false) } else { close(fd) }
+        }
+    }
+    let game = l.tunnel.game ?? return
+    p.session.open_streams(mut l.tunnel.ids)
+    let next = p.fresh
+    for id in l.tunnel.ids {
+        // Theirs are the even ones. Each is looked at once, however long it stays.
+        if id % 2 != 0 || id < p.fresh { continue }
+        next = std.num.max(next, id + 2)
+        match try std.sys.Net.connect_start(game) {
+            .Ok(.Connected { fd }) => l.join(std.os.into_raw(move fd), p.number, id, false)
+            .Ok(.InProgress { fd }) => l.join(std.os.into_raw(move fd), p.number, id, true)
+            .Err(_) => p.session.drop(id)
+        }
+    }
+    p.fresh = next
+}
+
+priv fn Live.accept(l: Live, listener: i32) -> Option<i32> needs { std.sys.Net } {
+    let f = std.os.from_raw(listener)
+    let got: Option<i32> = match try std.sys.Net.accept_nonblocking(f) { .Ok(fd) => .Some(std.os.into_raw(move fd)), .Err(_) => .None }
+    let _ = std.os.into_raw(move f)
+    got
+}
+
+priv fn Live.join(mut l: Live, fd: i32, peer: u32, id: u16, connecting: bool) {
+    l.tunnel.pipes.push(Pipe { fd, token: l.tunnel.token, peer, id, connecting, can_write: !connecting, out: std.bytes.Bytes.with_capacity(CHUNK) })
+    l.tunnel.token += 1
+}
+
+/// Asks to be woken for what this connection waits for, and for nothing else.
+priv fn Live.watch(mut l: Live, i: u64) -> bool needs { std.sys.Poll } {
+    let p = l.tunnel.pipes[i]
+    let reads: u64 = if !p.can_read && !p.read_all { 1 } else { 0 }
+    let writes: u64 = if !p.can_write && (p.connecting || p.at < p.out.len()) { 2 } else { 0 }
+    let (fd, token, old, new) = (p.fd, std.sys.Token { raw: p.token }, p.watched, reads | writes)
+    if new == old { return true }
+    l.tunnel.pipes[i].watched = new
+    let on = if new == 1 { std.sys.Interest.of(.Readable) } else if new == 2 { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable).with(.Writable) }
+    let done = if new == 0 { try std.sys.Poll.deregister(mut l.poll, fd) } else if old == 0 { try std.sys.Poll.register(mut l.poll, fd, token, on) } else { try std.sys.Poll.modify(mut l.poll, fd, token, on) }
+    done is .Ok(_)
+}
+
+/// Moves what goes, both ways. False once the connection is done with.
+priv fn Pipe.flow(mut p: Pipe, mut s: wire.Session, mut piece: std.bytes.Bytes, mut more: bool) -> bool needs { std.sys.Net } {
+    if p.connecting {
+        if !p.can_write { return true }
+        let f = std.os.from_raw(p.fd)
+        p.connecting = try std.sys.Net.connect_finish(f) is .Err(_)
+        let _ = std.os.into_raw(move f)
+        if p.connecting { return false }
+    }
+    let n: u64 = 0
+    while p.can_read && !p.read_all && s.room(p.id) > 0 && n < CHUNKS {
+        n += 1
+        piece.clear()
+        match receive(p.fd, mut piece, std.num.min(s.room(p.id), CHUNK)) {
+            .Later => p.can_read = false
+            .Broken => return false
+            .Bytes(0) => {
+                p.read_all = true
+                s.finish(p.id)
+            }
+            .Bytes(_) => { let _ = s.write(p.id, piece) }
+        }
+    }
+    let m: u64 = 0
+    while !p.gave_all && m < CHUNKS {
+        m += 1
+        if p.at == p.out.len() {
+            p.out.clear()
+            p.at = 0
+            if s.read(p.id, mut p.out, CHUNK) == 0 {
+                match s.flow(p.id) {
+                    .More => break
+                    .Ended => ()
+                    // Once both sides are finished the stream is gone too.
+                    .Gone => if !p.read_all { return false }
+                }
+                p.gave_all = true
+                let f = std.os.from_raw(p.fd)
+                std.sys.Net.shutdown_write(f) ?? ()
+                let _ = std.os.into_raw(move f)
+                break
+            }
+        }
+        if !p.can_write { break }
+        match give(p.fd, p.out, p.at) {
+            .Later => p.can_write = false
+            .Broken => return false
+            .Bytes(k) => p.at += k
+        }
+    }
+    more = more || n == CHUNKS || m == CHUNKS
+    !(p.read_all && p.gave_all)
+}

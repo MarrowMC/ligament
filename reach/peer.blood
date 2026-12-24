@@ -63,7 +63,8 @@ pub struct Peer {
     heard: u64
     /// Since when the relay is the only way.
     lone: u64
-    leaving: bool = false
+    /// The next stream of theirs that the tunnel has not looked at.
+    fresh: u16 = 0
     /// The knock that began it and its answer, for when the answer is lost.
     knock: [u8; 16] = [0; 16]
     answer: std.bytes.Bytes = std.bytes.Bytes.new()

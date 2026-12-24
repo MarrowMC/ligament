@@ -14,8 +14,6 @@ pub enum Event {
     Ready
     /// The relay has not answered for a while. We go on asking.
     NoRelay
-    /// Someone new asks to come in, and `Host.decide` answers.
-    Knocks { who: [u8; 32], name: str }
     /// They are here. Packets that carry `number` are theirs.
     Joined { number: u32, name: str }
     Moved { name: str, direct: bool }
@@ -204,13 +202,9 @@ pub fn Host.receive(mut h: Host, from: std.sys.SocketAddr, datagram: [u8], now: 
         if !h.node.peers[i].arrived { h.node.post(way, h.node.peers[i].answer.clone()) }
         return
     }
-    let (out, before) = (std.bytes.Bytes.new(), h.door.knocks.len())
+    let out = std.bytes.Bytes.new()
     let k = h.door.hear(way, msg, now, wall, mut out)
     h.node.post(way, out)
-    if h.door.knocks.len() > before {
-        let last = h.door.knocks.len() - 1
-        h.node.tell(.Knocks { who: h.door.knocks[last].who, name: h.door.knocks[last].name.clone() })
-    }
     if move k is .Some(k) { h.admit(move k, now) }
 }
 

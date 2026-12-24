@@ -213,6 +213,9 @@ fn Door.decide(mut d: Door, who: [u8; 32], yes: bool) -> Option<Knocker> {
     d.let_in(d.knocks.try_remove(i)?)
 }
 
+/// The first of those who wait for a yes or no.
+pub fn Door.waits(d: Door) -> Option<u64> { d.knocks.find_index({ k => k.no is .None }) }
+
 /// Adds an invite. The oldest one goes if there are too many.
 pub fn Door.invite(mut d: Door, move i: Invite) {
     if d.invites.len() == INVITES { let _ = d.invites.try_remove(0) }
