@@ -6,6 +6,11 @@ namespace wire
 pub const WINDOW: u64 = 1_048_576
 /// Bytes a stream takes from its owner before the other side has them.
 pub const HELD: u64 = 524_288
+/// Holes in what arrived, at most. A window of full packets cannot make as many.
+const HOLES: u64 = 1_024
+
+/// Who gave a stream up. Ours is kept until they have heard, and theirs until its owner has.
+@derive(Copy) enum GivenUp { No, ByUs, ByThem }
 
 pub struct Stream {
     id: u16
@@ -26,29 +31,18 @@ pub struct Stream {
     got: Runs = Runs {}
     last: Option<u64> = .None
     granted: u64 = WINDOW
-    tell: bool = false
 
-    /// We gave it up and say so until the other side has heard.
-    dropped: bool = false
-    say: bool = false
-    /// They gave it up.
-    gone: bool = false
+    /// `GRANT` or `DROP` if the other side is still to be told.
+    word: u8 = PADDING
+    given_up: GivenUp = GivenUp.No
 }
-
-/// One past the last thing there is to send, its end included.
-fn Stream.goal(s: Stream) -> u64 { if s.finished { s.end + 1 } else { s.end } }
 
 /// What to send next, lost things first.
 fn Stream.wants(s: Stream) -> Option<Span> {
-    if s.dropped || s.gone { return .None }
+    if !(s.given_up is .No) { return .None }
     if !s.lost.spans.is_empty() { return .Some(s.lost.spans[0]) }
-    let to = if s.limit >= s.end { s.goal() } else { s.limit }
+    let to = if s.limit < s.end { s.limit } else if s.finished { s.end + 1 } else { s.end }
     if s.next < to { .Some(Span { from: s.next, to }) } else { .None }
-}
-
-fn Stream.sent(mut s: Stream, from: u64, to: u64) {
-    if from < s.next { s.lost.cut(from, to) }
-    s.next = std.num.max(s.next, to)
 }
 
 fn Stream.heard(mut s: Stream, from: u64, to: u64) {
@@ -61,63 +55,63 @@ fn Stream.heard(mut s: Stream, from: u64, to: u64) {
     }
 }
 
-fn Stream.missed(mut s: Stream, start: u64, to: u64) {
-    if s.dropped || s.gone { return }
-    let from = std.num.max(start, s.out.base)
-    if from >= to { return }
-    s.lost.add(from, to)
-    for a in s.acked.spans { s.lost.cut(a.from, a.to) }
-}
-
-/// How far everything has arrived without a hole.
-fn Stream.whole(s: Stream) -> u64 {
-    if s.got.spans.is_empty() || s.got.spans[0].from > s.in_.base { s.in_.base } else { s.got.spans[0].to }
-}
-
-/// Takes in what came for it. False if the other side broke the rules.
-fn Stream.arrive(mut s: Stream, at: u64, data: [u8], end: bool) -> bool {
-    let to = at + data.len()
-    if to > s.granted { return false }
-    if s.last is .Some(last) { if to > last || (end && to != last) { return false } }
-    if end {
-        if !s.got.spans.is_empty() && s.got.spans[s.got.spans.len() - 1].to > to { return false }
-        s.last = .Some(to)
+/// Goes again, but for what arrived in another packet.
+fn Stream.missed(mut s: Stream, from: u64, to: u64) {
+    s.lost.add(std.num.max(from, s.out.base), to)
+    for i in s.acked.at(from)..s.acked.spans.len() {
+        let one = s.acked.spans[i]
+        if one.from >= to { return }
+        s.lost.cut(one.from, one.to)
     }
-    if s.dropped || to <= s.in_.base { return true }
-    let skip = if at < s.in_.base { s.in_.base - at } else { 0 }
-    if skip == data.len() { return true }
-    s.in_.hold(to)
-    s.in_.put(at + skip, data[skip..])
-    s.got.add(at + skip, to)
-    true
+}
+
+/// Bytes that arrived without a hole and were not read yet.
+fn Stream.ready(s: Stream) -> u64 {
+    if s.got.spans.is_empty() || s.got.spans[0].from > s.in_.base { 0 } else { s.got.spans[0].to - s.in_.base }
+}
+
+fn Stream.arrive(mut s: Stream, at: u64, data: [u8], end: bool) -> Fate {
+    if s.given_up is .ByUs { return .Taken }
+    let to = at + data.len()
+    let last = s.last ?? to
+    if to > s.granted || to > last || (end && to < std.num.max(last, std.num.max(s.got.top(), s.in_.base))) { return .Broken }
+    let from = std.num.max(at, s.in_.base)
+    // The very next byte is always taken, or the holes could never close.
+    if from > s.in_.base && s.got.spans.len() >= HOLES { return .Later }
+    if end { s.last = .Some(to) }
+    if from < to {
+        s.in_.hold(to)
+        s.in_.put(from, data[from - at..])
+        s.got.add(from, to)
+    }
+    .Taken
 }
 
 /// Moves up to `max` bytes to `out`.
 fn Stream.read(mut s: Stream, mut out: std.bytes.Bytes, max: u64) -> u64 {
-    let n = std.num.min(s.whole() - s.in_.base, max)
-    if n == 0 { return 0 }
+    let n = std.num.min(s.ready(), max)
     s.in_.take(s.in_.base, n, mut out)
     s.in_.base += n
     s.got.cut(0, s.in_.base)
     if s.last is .None && s.granted - s.in_.base < WINDOW / 2 {
         s.granted = s.in_.base + WINDOW
-        s.tell = true
+        s.word = GRANT
     }
     n
 }
 
 fn Stream.ended(s: Stream) -> bool { if s.last is .Some(last) { s.in_.base == last } else { false } }
 
-/// Nothing more will happen on it either way.
-fn Stream.over(s: Stream) -> bool { (s.dropped && !s.say) || (s.ended() && s.finished && s.out.base == s.end + 1) }
+/// Both ends are through. Only an end that was acknowledged takes `base` past the last byte.
+fn Stream.over(s: Stream) -> bool { s.ended() && s.out.base > s.end }
+
+fn Stream.room(s: Stream) -> u64 { if s.finished || !(s.given_up is .No) { 0 } else { HELD - (s.end - s.out.base) } }
 
 /// Takes as much of `data` as there is room for.
 fn Stream.give(mut s: Stream, data: [u8]) -> u64 {
-    if s.finished || s.dropped || s.gone { return 0 }
-    let n = std.num.min(data.len(), HELD - (s.end - s.out.base))
-    if n == 0 { return 0 }
+    let n = std.num.min(data.len(), s.room())
     s.out.hold(s.end + n)
-    s.out.put(s.end, data[0..n])
+    s.out.put(s.end, data[..n])
     s.end += n
     n
 }
