@@ -16,19 +16,26 @@ pub fn Session.send(mut s: Session, mut out: std.bytes.Bytes, now: u64) -> bool 
     let quiet = next is .None && word is .None
     let ping = quiet && (s.probes > 0 || now >= s.said_at + HEARTBEAT)
     if quiet && !ping && !s.leaving && s.owe_at > now { return false }
-    if ping && s.first == s.count { s.rest() }
     if s.held_len > 0 { s.flush_held() }
+    if ping && s.first == s.count { s.rest() }
     let p = Sent { at: now, live: ping }
     let plain = std.mem.take(mut s.scratch)
     if plain.len() < PLAIN_MAX { grow_scratch(mut plain) }
     {
-        let buf = plain.slice_mut(0, PLAIN_MAX); let at: u64 = 0
-        if s.leaving { buf[0] = BYE; at = 1 }
+        let buf = plain.slice_mut(0, PLAIN_MAX)
+        let at: u64 = 0
+        if s.leaving {
+            buf[0] = BYE
+            at = 1
+        }
         // An answer that is owed travels with whatever goes.
         if s.owed > 0 { s.put_ack(mut buf, mut at, now) }
         if word is .Some(i) { s.put_word(mut buf, mut at, i, mut p) }
         if next is .Some(i) { s.put_data(mut buf, mut at, i, mut p) }
-        if ping { buf[at] = PING; at += 1 }
+        if ping {
+            buf[at] = PING
+            at += 1
+        }
         s.seal(buf[..at], mut out, mut p)
     }
     s.scratch = move plain
@@ -55,7 +62,8 @@ pub fn Session.due(s: Session, now: u64) -> u64 {
     // in the first, and what it was in is not called lost yet.
     s.pace.tries = std.num.min(s.pace.tries + 1, TRIES_MAX)
     if s.pace.tries == TRIES_MAX { s.pace.cwnd = CWND_MIN }
-    s.pace.asked = now; s.probes = 2
+    s.pace.asked = now
+    s.probes = 2
     s.again(s.flight[s.first & (s.flight.len() - 1)])
 }
 
@@ -72,30 +80,44 @@ priv fn Session.pick_work(s: Session) -> (Option<u64>, Option<u64>) {
             if !s.streams[i].bulk { if s.streams[i].has_data() { first = .Some(i) } }
             else if bulk is .None && s.streams[i].has_data() { bulk = .Some(i) }
         }
-        i += 1; if i == n { i = 0 }
+        i += 1
+        if i == n { i = 0 }
     }
     (if first is .Some(_) { first } else { bulk }, word)
 }
 
 @overflow(wrap) priv fn Session.put_ack(mut s: Session, mut out: [u8], mut at: u64, now: u64) requires out.len == PLAIN_MAX {
-    let len = s.seen.spans.len(); let n = std.num.min(len, ACK_SPANS); let top = s.seen.top()
+    let len = s.seen.spans.len()
+    let n = std.num.min(len, ACK_SPANS)
+    let top = s.seen.top()
     out[at] = ACK
     std.bytes.store_u64_le_slice(mut out, at + 1, top - 1)
     std.bytes.store_u32_le_slice(mut out, at + 9, (now.saturating_sub(s.newest_at) / 1_000).to_u32())
-    out[at + 13] = n.to_u8(); at += 14
+    out[at + 13] = n.to_u8()
+    at += 14
     for k in 1..=n {
         let one = s.seen.spans[len - k]
         std.bytes.store_u32_le_slice(mut out, at, (top - one.to).to_u32())
         std.bytes.store_u32_le_slice(mut out, at + 4, std.num.min(one.to - one.from, 0xffff_ffff).to_u32())
-        at += 8; top = one.from
+        at += 8
+        top = one.from
     }
-    s.owed = 0; s.owe_at = std.u64.MAX
+    s.owed = 0
+    s.owe_at = std.u64.MAX
 }
 
 @cold priv fn Session.put_word(mut s: Session, mut out: [u8], mut at: u64, i: u64, mut p: Sent) {
-    p.live = true; p.about = s.streams[i].id; p.word = s.streams[i].word; s.streams[i].word = PADDING
-    out[at] = p.word; std.bytes.store_u16_le_slice(mut out, at + 1, p.about); at += 3
-    if p.word == GRANT { std.bytes.store_u64_le_slice(mut out, at, s.streams[i].granted); at += 8 }
+    p.live = true
+    p.about = s.streams[i].id
+    p.word = s.streams[i].word
+    s.streams[i].word = PADDING
+    out[at] = p.word
+    std.bytes.store_u16_le_slice(mut out, at + 1, p.about)
+    at += 3
+    if p.word == GRANT {
+        std.bytes.store_u64_le_slice(mut out, at, s.streams[i].granted)
+        at += 8
+    }
 }
 
 @overflow(wrap) priv fn Session.put_data(mut s: Session, mut out: [u8], mut at: u64, i: u64, mut p: Sent) requires out.len == PLAIN_MAX {
@@ -104,13 +126,17 @@ priv fn Session.pick_work(s: Session) -> (Option<u64>, Option<u64>) {
     // The end is not a byte that is sent but a mark on the last one.
     let len = std.num.min(std.num.min(span.to, s.streams[i].end) - span.from, room)
     let end = span.from + len == s.streams[i].end && span.to > s.streams[i].end
-    p.live = true; p.stream = s.streams[i].id; p.from = span.from; p.to = span.from + len + if end { 1 } else { 0 }
+    p.live = true
+    p.stream = s.streams[i].id
+    p.from = span.from
+    p.to = span.from + len + if end { 1 } else { 0 }
     out[at] = if end { DATA_END } else { DATA }
     std.bytes.store_u16_le_slice(mut out, at + 1, p.stream)
     std.bytes.store_u64_le_slice(mut out, at + 3, p.from)
     std.bytes.store_u16_le_slice(mut out, at + 11, len.to_u16())
     at += DATA_HEAD
-    s.streams[i].out.take_into(p.from, len, mut out[at..at + len]); at += len
+    s.streams[i].out.take_into(p.from, len, mut out[at..at + len])
+    at += len
     if !s.streams[i].lost.spans.is_empty() { s.streams[i].lost.cut(p.from, p.to) }
     if p.to > s.streams[i].next { s.streams[i].next = p.to }
     s.turn = if i + 1 < s.streams.len() { i + 1 } else { 0 }
@@ -125,14 +151,24 @@ priv fn Session.seal(mut s: Session, plain: [u8], mut out: std.bytes.Bytes, mut 
     std.crypto.chacha20_poly1305_seal(s.keys.send, nonce_of(s.count), head, plain, mut out) ?? ()
     p.size = HEAD + plain.len() + TAG
     if s.count - s.first == s.flight.len() { s.widen(p.at) }
-    s.flight[s.count & (s.flight.len() - 1)] = p; s.count += 1
-    if p.live { s.pace.went(p.size, p.at); s.probes = s.probes.saturating_sub(1); s.said_at = p.at } else { s.settle() }
+    s.flight[s.count & (s.flight.len() - 1)] = p
+    s.count += 1
+    if p.live {
+        s.pace.went(p.size, p.at)
+        s.probes = s.probes.saturating_sub(1)
+        s.said_at = p.at
+    } else {
+        s.settle()
+    }
 }
 
 /// Makes room in `flight` for one more.
 @cold priv fn Session.widen(mut s: Session, now: u64) {
     let old = s.flight.len()
-    if old == FLIGHT_MAX { s.lose(s.first, now); return s.settle() }
+    if old == FLIGHT_MAX {
+        s.lose(s.first, now)
+        return s.settle()
+    }
     let next = Vec.filled(std.num.max(old * 2, FLIGHT_MIN), Sent {})
     for k in s.first..s.count { next[k & (next.len() - 1)] = s.flight[k & (old - 1)] }
     s.flight = move next

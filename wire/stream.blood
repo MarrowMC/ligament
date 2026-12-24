@@ -13,14 +13,28 @@ const HOLES: u64 = 1_024
 @derive(Copy) enum GivenUp { No, ByUs, ByThem }
 
 pub struct Stream {
-    id: u16, bulk: bool = false
+    id: u16
+    /// Waits for every other stream, so a large file never slows the game down.
+    bulk: bool = false
+
     // Going out. `out.base` is where the other side has everything up to.
-    out: Ring = Ring {}, end: u64 = 0, finished: bool = false, next: u64 = 0, limit: u64 = WINDOW
-    acked: Runs = Runs {}, lost: Runs = Runs {}
+    out: Ring = Ring {}
+    end: u64 = 0
+    finished: bool = false
+    next: u64 = 0
+    limit: u64 = WINDOW
+    acked: Runs = Runs {}
+    lost: Runs = Runs {}
+
     // Coming in. `in_.base` is what the owner has read up to.
-    in_: Ring = Ring {}, got: Runs = Runs {}, last: Option<u64> = .None, granted: u64 = WINDOW
+    in_: Ring = Ring {}
+    got: Runs = Runs {}
+    last: Option<u64> = .None
+    granted: u64 = WINDOW
+
     /// `GRANT` or `DROP` if the other side is still to be told.
-    word: u8 = PADDING, given_up: GivenUp = GivenUp.No
+    word: u8 = PADDING
+    given_up: GivenUp = GivenUp.No
 }
 
 /// What to send next, lost things first.
@@ -44,7 +58,10 @@ fn Stream.heard(mut s: Stream, from: u64, to: u64) {
         s.out.base = to
         if !s.acked.spans.is_empty() {
             s.acked.cut(0, to)
-            if !s.acked.spans.is_empty() && s.acked.spans[0].from == s.out.base { s.out.base = s.acked.spans[0].to; s.acked.close_up(0, 1) }
+            if !s.acked.spans.is_empty() && s.acked.spans[0].from == s.out.base {
+                s.out.base = s.acked.spans[0].to
+                s.acked.close_up(0, 1)
+            }
         }
         return
     }
@@ -68,19 +85,25 @@ fn Stream.ready(s: Stream) -> u64 {
 
 fn Stream.arrive(mut s: Stream, at: u64, data: [u8], end: bool) -> Fate {
     if s.given_up is .ByUs { return .Taken }
-    let to = at + data.len(); let last = s.last ?? to
+    let to = at + data.len()
+    let last = s.last ?? to
     if to > s.granted || to > last || (end && to < std.num.max(last, std.num.max(s.got.top(), s.in_.base))) { return .Broken }
     let from = std.num.max(at, s.in_.base)
     // The very next byte is always taken, or the holes could never close.
     if from > s.in_.base && s.got.spans.len() >= HOLES { return .Later }
     if end { s.last = .Some(to) }
-    if from < to { s.in_.hold(to); s.in_.put(from, data[from - at..]); s.got.add(from, to) }
+    if from < to {
+        s.in_.hold(to)
+        s.in_.put(from, data[from - at..])
+        s.got.add(from, to)
+    }
     .Taken
 }
 
 fn Stream.arrive_held(mut s: Stream, at: u64, len: u64, end: bool) -> Fate {
     if s.given_up is .ByUs { return .Taken }
-    let to = at + len; let last = s.last ?? to
+    let to = at + len
+    let last = s.last ?? to
     if to > s.granted || to > last || (end && to < std.num.max(last, s.in_.base)) { return .Broken }
     if end { s.last = .Some(to) }
     s.got.spans.push(Span { from: at, to })
@@ -88,8 +111,12 @@ fn Stream.arrive_held(mut s: Stream, at: u64, len: u64, end: bool) -> Fate {
 }
 
 fn Stream.consume(mut s: Stream, n: u64) {
-    s.in_.base += n; s.got.cut(0, s.in_.base)
-    if s.last is .None && s.granted - s.in_.base < WINDOW / 2 { s.granted = s.in_.base + WINDOW; s.word = GRANT }
+    s.in_.base += n
+    s.got.cut(0, s.in_.base)
+    if s.last is .None && s.granted - s.in_.base < WINDOW / 2 {
+        s.granted = s.in_.base + WINDOW
+        s.word = GRANT
+    }
 }
 
 /// Moves up to `max` bytes to `out`.
@@ -110,6 +137,8 @@ fn Stream.room(s: Stream) -> u64 { if s.finished || !(s.given_up is .No) { 0 } e
 /// Takes as much of `data` as there is room for.
 fn Stream.give(mut s: Stream, data: [u8]) -> u64 {
     let n = std.num.min(data.len(), s.room())
-    s.out.hold(s.end + n); s.out.put(s.end, data[..n]); s.end += n
+    s.out.hold(s.end + n)
+    s.out.put(s.end, data[..n])
+    s.end += n
     n
 }
