@@ -1,0 +1,52 @@
+/// What is kept between runs: this device's key, and for a host the devices it knows.
+///
+///     key 32 | for each device: its key 32 | our secret 32 | its last knock 8 | shut out 1
+namespace ligament
+
+const DEVICE: u64 = 73
+
+struct Keys { key: [u8; 32], devices: Vec<reach.Device> = [] }
+
+priv fn Keys.pack(k: Keys) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(k.key)
+    for d in k.devices {
+        out.push_bytes(d.who)
+        out.push_bytes(d.secret)
+        out.push_u64_le(d.last)
+        out.push_byte(if d.blocked { 1 } else { 0 })
+    }
+    move out
+}
+
+/// Nothing if this was not written by us.
+priv fn Keys.unpack(b: [u8]) -> Option<Keys> {
+    if b.len() < 32 || (b.len() - 32) % DEVICE != 0 { return .None }
+    let k = Keys { key: reach.load_32(b, 0) }
+    for i in 0..(b.len() - 32) / DEVICE {
+        let at = 32 + i * DEVICE
+        k.devices.push(reach.Device { who: reach.load_32(b, at), secret: reach.load_32(b, at + 32), last: std.bytes.load_u64_le(b, at + 64), blocked: b[at + 72] != 0 })
+    }
+    .Some(move k)
+}
+
+/// Reads the file, or makes one with a new key.
+fn Keys.open(path: str) -> Keys needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+    if std.sys.Fs.exists(path)? {
+        return Keys.unpack(std.sys.Fs.read_regular_bounded(path, 1 << 20)?) ?? fail std.sys.io(.Invalid, path)
+    }
+    let k = Keys { key: reach.load_32(std.sys.Random.bytes(32)?, 0) }
+    k.save(path)?
+    std.sys.Stdio.eprintln("Made a key for this device in $path. Keep that file to yourself.")
+    move k
+}
+
+fn Keys.save(k: Keys, path: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(path, [b for b in k.pack().view_of()])? }
+
+test "what is kept comes back, and a file that is not ours is refused" {
+    let k = Keys { key: [1; 32], devices: [reach.Device { who: [2; 32], secret: [3; 32], last: 4, blocked: true }] }
+    let b = k.pack()
+    let back = Keys.unpack(b) ?? return assert false
+    assert back.key == k.key && back.pack().view_of() == b.view_of() && back.devices[0].blocked && back.devices[0].last == 4
+    for n in 0..b.len() { if n != 32 { assert Keys.unpack(b.view_of()[..n]) is .None } }
+}

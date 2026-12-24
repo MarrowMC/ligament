@@ -1,0 +1,195 @@
+/// Lets a friend into a Minecraft world by a link.
+namespace ligament
+
+const USAGE: str = "usage: ligament host --relay ADDRESS [--port N] [--open]
+       ligament join LINK --relay ADDRESS [--port N] [--name NAME]
+
+  --relay ADDRESS  the relay both sides use, such as 192.0.2.1:443
+  --port N         host: the port your world is open on. join: the port for your game (25565)
+  --open           let everyone in who has the link, without asking you
+  --name NAME      what the host is told you are called
+  --always-relay   never connect directly, so that nobody sees your internet address
+  --keys FILE      where this device keeps its key (ligament.keys)"
+
+/// How often to look for an answer that was typed.
+const LOOK: u64 = 100 * reach.MS
+
+struct Asked {
+    relay: Option<std.sys.SocketAddr> = .None
+    port: u16 = 25_565u16
+    name: str = "A friend"
+    keys: str = "ligament.keys"
+    link: Option<reach.Invite> = .None
+    open: bool = false
+    hidden: bool = false
+}
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let hosts = std.sys.Env.arg(0) == .Some("host")
+    let a = read_args() ?? Asked {}
+    if a.relay is .None || (!hosts && a.link is .None) {
+        say(USAGE)
+        return 2
+    }
+    let answers = std.sync.Channel.new<bool>(4)
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let reader = fork { if hosts && !a.open { read_answers(answers) } }
+            try { if hosts { host(a, answers)? } else { join(a)? } } catch {
+                std.sys.IoError { kind, path } => say("ligament: $path ${kind.message()}")
+                std.os.Errno { .. } => say("ligament: the system gives no random bytes")
+            }
+            // Whoever waits for something to be typed does not hold us up.
+            std.sys.Process.exit(1)
+            std.tasks.Task.join_ok(move reader)
+        }
+    }
+    std.sync.Channel.release(move answers)
+    1
+}
+
+priv fn port_of(text: str) -> Option<u16> {
+    let n = std.num.parse_u64(text) ?? 0
+    if n > 0 && n < 65_536 { .Some(n.to_u16()) } else { .None }
+}
+
+priv fn read_args() -> Option<Asked> needs { std.sys.Env, std.sys.Stdio } {
+    let a = Asked {}
+    let i: u64 = 1
+    while std.sys.Env.arg(i) is .Some(flag) {
+        i += 1
+        if flag == "--open" { a.open = true; continue }
+        if flag == "--always-relay" { a.hidden = true; continue }
+        if !flag.starts_with("--") {
+            a.link = reach.Invite.parse(flag)
+            if a.link is .None { say("That link is not whole. Copy all of it and try again.\n") }
+            continue
+        }
+        let value = std.sys.Env.arg(i) ?? return .None
+        i += 1
+        if flag == "--relay" { a.relay = try { .Some(std.sys.SocketAddr.parse(value)?) } catch { std.Malformed { .. } => .None } }
+        else if flag == "--port" { a.port = port_of(value) ?? return .None }
+        else if flag == "--name" { a.name = value }
+        else if flag == "--keys" { a.keys = value }
+        else { return .None }
+    }
+    .Some(move a)
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+/// Said before anything is sent, as it is not what everyone expects.
+priv fn say_who_sees_what(a: Asked) needs { std.sys.Stdio } {
+    say(if a.hidden { "Everything goes through the relay, so nobody you play with sees your internet address." } else {
+        "You and who you play with connect directly when possible, and then see each other's internet address. To avoid that, add --always-relay."
+    })
+}
+
+priv fn seed() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } { reach.load_32(std.sys.Random.bytes(32)?, 0) }
+
+priv fn host(a: Asked, answers: std.sync.Channel<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
+    let relay = a.relay ?? return
+    let keys = Keys.open(a.keys)?
+    let live = reach.Live.open(relay, reach.Tunnel.to_game(a.port))?
+    let h = reach.Host.new(keys.key, seed()?, reach.Config { relay, hidden: a.hidden, near: live.near(relay) })
+    h.door.devices = std.mem.take(mut keys.devices)
+    say_who_sees_what(a)
+    let asked: Option<[u8; 32]> = .None
+    while true {
+        let wall = std.sys.Clock.wall().ns.to_u64() / reach.SECOND
+        live.hear { from, bytes, now => h.receive(from, bytes, now, wall) }
+        live.pump(mut h.node)
+        live.say { mut out, now => h.send(mut out, now) }
+        for e in std.mem.take(mut h.node.events) {
+            if e is .Ready { say_link(h.invite(reach.Terms { one_use: false, ask_first: !a.open }), a.open) }
+            if e is .Joined { .. } {
+                keys.devices = h.door.devices.clone()
+                keys.save(a.keys)?
+            }
+            say_event(e)
+        }
+        h.ask(mut asked, answers, live.now)
+        let due = h.due(live.now)
+        live.wait(if asked is .Some(_) { std.num.min(due, live.now + LOOK) } else { due })?
+    }
+}
+
+priv fn say_link(i: reach.Invite, open: bool) needs { std.sys.Stdio } {
+    say("\nSend this link to your friends:\n\n  ${i.link()}\n")
+    say(if open { "Everyone who has it can come in, until you close this window." } else { "You will be asked before anyone new comes in. Leave this window open." })
+}
+
+/// Puts whoever knocks to the owner, one after the other, and passes the answer on.
+priv fn reach.Host.ask(mut h: reach.Host, mut asked: Option<[u8; 32]>, answers: std.sync.Channel<bool>, now: u64) needs { std.sys.Stdio } {
+    let answer: Option<bool> = match answers.try_recv() { .Ok(yes) => .Some(yes), .Err(_) => .None }
+    let first = h.door.waits()
+    if asked is .Some(who) {
+        if first is .None || h.door.knocks[first ?? 0].who != who {
+            say("They are no longer waiting.")
+            asked = .None
+        } else if answer is .Some(yes) {
+            h.decide(who, yes, now)
+            asked = .None
+        }
+    } else if first is .Some(i) {
+        // An answer that came before the question was not meant for it.
+        say("Someone who goes by \"${h.door.knocks[i].name}\" wants to join. Let them in? Type y or n, then Enter.")
+        asked = .Some(h.door.knocks[i].who)
+    }
+}
+
+/// Reads lines until there are no more, and passes on each yes and no.
+priv fn read_answers(to: std.sync.Channel<bool>) needs { std.sys.Stdio } {
+    let line = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut line) ?? 0) > 0 {
+        if line.byte(0) == 'y' || line.byte(0) == 'Y' { let _ = to.try_send(true) }
+        if line.byte(0) == 'n' || line.byte(0) == 'N' { let _ = to.try_send(false) }
+        line.clear()
+    }
+}
+
+priv fn join(a: Asked) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
+    let (relay, link) = (a.relay ?? return, a.link ?? return)
+    let keys = Keys.open(a.keys)?
+    let live = reach.Live.open(relay, reach.Tunnel.for_game(a.port)?)?
+    let config = reach.Config { relay, hidden: a.hidden, near: live.near(relay) }
+    let g = reach.Guest.new(keys.key, seed()?, link, a.name, std.sys.Clock.wall().ns.to_u64(), move config) ?? return say(why(.BadInvite))
+    say_who_sees_what(a)
+    say("Asking to be let in ...")
+    while g.node.over is .None {
+        live.hear { from, bytes, now => g.receive(from, bytes, now) }
+        live.pump(mut g.node)
+        live.say { mut out, now => g.send(mut out, now) }
+        for e in std.mem.take(mut g.node.events) {
+            if e is .Joined { .. } { say("You are in. In Minecraft, choose Multiplayer, then Direct Connection, and type:\n\n  localhost:${live.tunnel.port}\n") } else { say_event(e) }
+        }
+        live.wait(g.due(live.now))?
+    }
+    if g.node.over is .Some(w) { say(why(w)) }
+}
+
+priv fn say_event(e: reach.Event) needs { std.sys.Stdio } {
+    match e {
+        .Ready => ()
+        .NoRelay => say("The relay does not answer, or is full. Still trying ...")
+        .Joined { name } => say("$name joined.")
+        .Moved { name, direct } => say("${called(name)}: ${if direct { "connected directly now." } else { "going through the relay now." }}")
+        .Gone { name, why: w } => if name != "" { say("$name left. ${why(w)}") }
+    }
+}
+
+/// A guest has only the host to talk of.
+priv fn called(name: str) -> str { if name == "" { "The host" } else { name.clone() } }
+
+priv fn why(w: reach.Why) -> str {
+    match w {
+        .NotHosting => "The host is not there. Ask them to start, and try again."
+        .Full => "There is no room for one more."
+        .Refused => "The host said no."
+        .BadInvite => "This link no longer works. Ask for a new one."
+        .NoAnswer => "Nobody answered. Check the relay's address and that the host is still there."
+        .NoWay => "No direct way was found, and this relay does not carry the game."
+        .Silent => "The connection was lost."
+        .Left => "They closed the connection."
+    }
+}

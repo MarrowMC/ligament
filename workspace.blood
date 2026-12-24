@@ -1,4 +1,4 @@
 Workspace {
-    members: ["wire", "together"]
+    members: ["wire", "reach", "relay", "ligament", "together"]
     toolchain: "0.0.21"
 }

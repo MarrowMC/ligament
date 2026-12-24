@@ -1,0 +1,102 @@
+/// Our place at the relay: the room we hold, or the link we have into someone's.
+namespace reach
+
+/// How often a host shows that it is there, which is also how soon a relay that was restarted knows it.
+const KEEP: u64 = 5 * SECOND
+const ASK_FIRST: u64 = 300 * MS
+const ASK_MOST: u64 = 2 * SECOND
+/// How often a guest hears that there is no such room before it is believed. A relay that was just
+/// started knows its hosts again only after `KEEP`.
+const EMPTY: u64 = 6
+
+pub struct Place {
+    pub relay: std.sys.SocketAddr
+    /// The host's private key if we hold the room.
+    key: Option<[u8; 32]>
+    /// Whose room it is: the host's public key.
+    host: [u8; 32]
+    cookie: [u8; 16] = [0; 16]
+    theirs: [u8; 32] = [0; 32]
+    proof: [u8; 32] = [0; 32]
+    /// Our address as the relay sees it, once we have our place.
+    pub seen: Option<std.sys.SocketAddr> = .None
+    pub carries: bool = true
+    link: u32 = 0
+    /// A question is out. Only then is a cookie looked at, or each one could cost us a DH.
+    asked: bool = false
+    asked_at: u64 = 0
+    next: u64 = 0
+    tries: u64 = 0
+    empty: u64 = 0
+}
+
+fn Place.write(mut p: Place, mut out: std.bytes.Bytes, now: u64) {
+    if p.key is .Some(_) {
+        out.push_byte(HOLD)
+        out.push_bytes(p.host)
+        out.push_bytes(p.cookie)
+        let proof = mac(p.proof, out)
+        out.push_bytes(proof)
+    } else {
+        out.push_byte(ASK)
+        out.push_bytes(room_of(p.host))
+        out.push_bytes(p.cookie)
+    }
+    p.asked = true
+    p.asked_at = now
+    p.next = now + std.num.min(ASK_FIRST << std.num.min(p.tries, 5), ASK_MOST)
+    p.tries += 1
+}
+
+/// What the relay said about our place.
+@derive(Copy, Eq) enum Seat {
+    Same
+    New
+    No(Why)
+}
+
+fn Place.hear(mut p: Place, msg: [u8], now: u64) -> Seat {
+    let len = msg.len()
+    if msg[0] == LOST && len == CARRY_OVER {
+        // It forgot us, or our address is another now. Ask again, but not for every packet it returns.
+        if p.key is .None && std.bytes.load_u32_le(msg, 1) != p.link { return .Same }
+        p.next = std.num.min(p.next, std.num.max(now, p.asked_at + SECOND))
+        return .Same
+    }
+    if !p.asked || len < 17 { return .Same }
+    if msg[0] == COOKIE && (len == 17 || len == 49) {
+        p.asked = false
+        p.cookie = load_16(msg, 1)
+        if p.key is .Some(key) {
+            if len != 49 { return .Same }
+            if p.theirs != load_32(msg, 17) {
+                p.theirs = load_32(msg, 17)
+                p.proof = room_key(key, p.theirs) ?? return .Same
+            }
+        }
+        // At once, unless this goes round in circles.
+        if p.tries < 3 { p.next = now }
+        return .Same
+    }
+    // From here on it has to know our cookie, so it is the relay or someone on the way to it.
+    if !std.crypto.ct_eq(p.cookie, msg[1..17]) { return .Same }
+    if msg[0] == NONE && len == 18 {
+        let why = Why.of(msg[17])
+        if why != .NotHosting || p.empty == EMPTY { return .No(why) }
+        p.empty += 1
+        p.tries = 0
+        p.next = now + SECOND
+        return .Same
+    }
+    if msg[0] != GIVEN || len != GIVEN_LEN { return .Same }
+    p.asked = false
+    p.tries = 0
+    p.empty = 0
+    p.next = if p.key is .Some(_) { now + KEEP } else { std.u64.MAX }
+    let (seen, link) = (load_address(msg, 18), std.bytes.load_u32_le(msg, 36))
+    let same = p.seen == .Some(seen) && p.link == link
+    p.seen = .Some(seen)
+    p.link = link
+    p.carries = msg[17] != 0
+    if same { .Same } else { .New }
+}

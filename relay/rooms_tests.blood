@@ -1,0 +1,179 @@
+namespace relay
+
+priv struct Desk { relay: Relay, out: std.bytes.Bytes, now: u64 = 5_000_000_000 }
+
+priv fn desk() -> Desk { Desk { relay: Relay.new(Config {}, [9; 32]), out: std.bytes.Bytes.new() } }
+
+priv fn hold(key: [u8; 32], cookie: [u8; 16], relay: [u8; 32]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(reach.HOLD)
+    b.push_bytes(std.crypto.x25519_public(key))
+    b.push_bytes(cookie)
+    let proof = reach.mac(reach.room_key(key, relay) ?? [0; 32], b)
+    b.push_bytes(proof)
+    move b
+}
+
+priv fn ask(host: [u8; 32], cookie: [u8; 16]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(reach.ASK)
+    b.push_bytes(reach.room_of(host))
+    b.push_bytes(cookie)
+    move b
+}
+
+/// Goes through the cookie and holds the room of `key` from `from`. The kind of the last answer.
+priv fn Desk.take(mut d: Desk, from: std.sys.SocketAddr, key: [u8; 32]) -> u8 {
+    let _ = d.relay.receive(from, hold(key, [0; 16], [9; 32]), d.now, mut d.out)
+    let _ = d.relay.receive(from, hold(key, reach.load_16(d.out, 1), reach.load_32(d.out, 17)), d.now, mut d.out)
+    if d.out.is_empty() { 0 } else { d.out.byte(0) }
+}
+
+/// Goes through the cookie and asks for a link. Its number, or 0.
+priv fn Desk.link(mut d: Desk, from: std.sys.SocketAddr, host: [u8; 32]) -> u32 {
+    let _ = d.relay.receive(from, ask(host, [0; 16]), d.now, mut d.out)
+    let _ = d.relay.receive(from, ask(host, reach.load_16(d.out, 1)), d.now, mut d.out)
+    if d.out.len() == reach.GIVEN_LEN { std.bytes.load_u32_le(d.out, 36) } else { 0 }
+}
+
+const HOST: [u8; 32] = [1; 32]
+
+priv fn carry(link: u32, len: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(reach.CARRY)
+    b.push_u32_le(link)
+    b.resize(5 + len, 4u8)
+    move b
+}
+
+test "only who has the key behind a room can hold it" {
+    let d = desk()
+    let (home, thief) = (at(0x01010101, 1u16), at(0x06060606, 6u16))
+    assert d.take(home, HOST) == reach.GIVEN
+    let public = std.crypto.x25519_public(HOST)
+
+    // A friend with the link knows the host's public key and the relay's, and can get a cookie.
+    let _ = d.relay.receive(thief, hold(HOST, [0; 16], [9; 32]), d.now, mut d.out)
+    let (cookie, theirs) = (reach.load_16(d.out, 1), reach.load_32(d.out, 17))
+    let forged = hold([5; 32], cookie, theirs)
+    for i in 0..32 { forged.set(1 + i, public[i]) }
+    assert d.relay.receive(thief, forged, d.now, mut d.out) is .Nothing
+
+    // Nor does it help to have seen the host do it: its cookie is for its own address.
+    let _ = d.relay.receive(home, hold(HOST, [0; 16], [9; 32]), d.now, mut d.out)
+    let real = hold(HOST, reach.load_16(d.out, 1), theirs)
+    assert d.relay.receive(thief, real, d.now, mut d.out) is .Answer
+    assert d.out.byte(0) == reach.COOKIE
+
+    let friend = at(0x02020202, 2u16)
+    let link = d.link(friend, public)
+    assert d.relay.receive(friend, carry(link, 100), d.now, mut d.out) == .Pass(home)
+}
+
+test "an address that has not proven itself never gets more than it sent" (seed: u64) {
+    let d = desk()
+    let rng = std.rand.seeded(seed)
+    let home = at(0x01010101, 1u16)
+    assert d.take(home, HOST) == reach.GIVEN
+    let link = d.link(at(0x02020202, 2u16), std.crypto.x25519_public(HOST))
+    let real = [hold(HOST, [3; 16], [9; 32]), ask(std.crypto.x25519_public(HOST), [3; 16]), carry(link, 100), carry(77u32, 1)]
+    for _ in 0..4_000 {
+        let b = real[rng.below(4)].clone()
+        if rng.below(2) == 0 { b.resize(rng.below(1_300), rng.below(256).to_u8()) }
+        if !b.is_empty() && rng.below(2) == 0 { b.set(rng.below(b.len()), rng.below(256).to_u8()) }
+        match d.relay.receive(at(rng.below(1 << 32).to_u32(), 7u16), b, d.now, mut d.out) {
+            .Nothing => ()
+            .Answer => assert d.out.len() <= b.len()
+            .Pass(_) => assert false
+        }
+    }
+    // And nothing was kept for any of them.
+    assert d.relay.sources.len() == 2 && d.relay.names.len() == 1
+}
+
+test "one address can have only so much, and gets it back once it has gone quiet" {
+    let d = desk()
+    let greedy: u64 = 0
+    for k in 0..200 {
+        let key: [u8; 32] = [2; 32]
+        key[5] = k.to_u8()
+        if d.take(at(0x03030303, k.to_u16() + 1u16), key) == reach.GIVEN { greedy += 1 }
+        d.now += 600 * reach.MS
+        d.relay.rooms.view_of()
+        d.relay.sweep(d.now)
+        for i in 0..d.relay.rooms.len() { d.relay.rooms[i].at = d.now }
+    }
+    assert greedy == EACH
+    assert d.take(at(0x04040404, 1u16), HOST) == reach.GIVEN
+    d.now += 2 * QUIET
+    d.relay.sweep(d.now)
+    d.now += SWEEP
+    d.relay.sweep(d.now)
+    assert d.relay.names.is_empty() && d.relay.sources.is_empty()
+    assert d.take(at(0x03030303, 1u16), HOST) == reach.GIVEN
+    // Places are used again.
+    assert d.relay.rooms.len() == EACH + 1
+}
+
+test "a room has eight links, and asking twice gives the same one" {
+    let d = desk()
+    let public = std.crypto.x25519_public(HOST)
+    let home = at(0x01010101, 1u16)
+    let _ = d.take(home, HOST)
+    for k in 0..8 {
+        let from = at(0x02020202 + k.to_u32(), 2u16)
+        let link = d.link(from, public)
+        assert link > 0
+        assert d.link(from, public) == link
+    }
+    assert d.link(at(0x05050505, 2u16), public) == 0
+    assert d.out.byte(0) == reach.NONE
+    // The links went quiet, and the host did not.
+    d.now += QUIET
+    let _ = d.take(home, HOST)
+    assert d.link(at(0x05050505, 2u16), public) > 0
+    assert d.link(at(0x05050505, 3u16), [7; 32]) == 0
+}
+
+test "a link carries for its two ends only, and no faster than it may" {
+    let d = desk()
+    let (home, friend) = (at(0x01010101, 1u16), at(0x02020202, 2u16))
+    let _ = d.take(home, HOST)
+    let link = d.link(friend, std.crypto.x25519_public(HOST))
+    assert d.relay.receive(friend, carry(link, 1_200), d.now, mut d.out) == .Pass(home)
+    assert d.relay.receive(home, carry(link, 1_200), d.now, mut d.out) == .Pass(friend)
+    assert d.relay.receive(at(0x03030303, 3u16), carry(link, 1_200), d.now, mut d.out) is .Answer
+    assert d.out.byte(0) == reach.LOST && d.out.len() == 5
+    assert d.relay.receive(home, carry(link, 1_201), d.now, mut d.out) is .Nothing
+    // Ten seconds of far too much.
+    let passed: u64 = 0
+    for _ in 0..100_000 {
+        d.now += 100_000
+        if d.relay.receive(friend, carry(link, 1_200), d.now, mut d.out) is .Pass(_) { passed += 1_205 }
+    }
+    assert passed > 20_000_000 && passed < 20_500_000
+}
+
+@budget(max_heap_allocs: 0)
+priv fn carry_many(mut r: Relay, from: std.sys.SocketAddr, to: std.sys.SocketAddr, packet: [u8], now: u64, mut out: std.bytes.Bytes) -> u64 {
+    let n: u64 = 0
+    for k in 0..10_000 { if r.receive(from, packet, now + k * reach.MS, mut out) == .Pass(to) { n += 1 } }
+    n
+}
+
+test "carrying allocates nothing" {
+    let d = desk()
+    let (home, friend) = (at(0x01010101, 1u16), at(0x02020202, 2u16))
+    let _ = d.take(home, HOST)
+    let link = d.link(friend, std.crypto.x25519_public(HOST))
+    assert carry_many(mut d.relay, friend, home, carry(link, 1_200), d.now, mut d.out) == 10_000
+}
+
+test "a link costs less than 256 bytes" {
+    let d = desk()
+    let _ = d.take(at(0x01010101, 1u16), HOST)
+    for k in 1..=8 {
+        let _ = d.link(at(0x02020202 + k.to_u32(), 2u16), std.crypto.x25519_public(HOST))
+        assert d.relay.rooms[0].links.cap() * std.mem.size_of<Link>() <= 256 * k
+    }
+}

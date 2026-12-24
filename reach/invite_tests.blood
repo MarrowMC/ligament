@@ -1,0 +1,56 @@
+namespace reach
+
+priv fn some() -> Invite {
+    Invite { host: derive([1; 32], b"a"), secret: derive([1; 32], b"b"), terms: Terms { one_use: false, until: 1_800_000_000u32 } }
+}
+
+test "a link comes back out of whatever it was pasted with" {
+    let i = some()
+    let link = i.link()
+    assert link.len() == 120 && link.starts_with("https://marrowmc.com/join#")
+    assert Invite.parse(link) == .Some(some())
+    assert Invite.parse("hey join me! <$link> :)\n") == .Some(some())
+    assert Invite.parse("héllo ($link).") == .Some(some())
+    // One that was cut off does not hide the whole one after it.
+    assert Invite.parse("${link[0..60]} oh wait $link") == .Some(some())
+}
+
+test "a link that is cut, longer, bent or from the future is no invite" (seed: u64) {
+    let link = some().link()
+    for n in 0..link.len() { assert Invite.parse(link[..n]) is .None }
+    assert Invite.parse("${link}A") is .None
+    assert Invite.parse("") is .None
+    // The first two characters hold the version, and the last one has four bits that must be 0.
+    assert Invite.parse(link.replace("#AQ", "#Ag")) is .None
+    let rng = std.rand.seeded(seed)
+    for _ in 0..500 {
+        let b = std.bytes.of_str(link)
+        b[26 + rng.below(94)] = rng.below(256).to_u8()
+        // Whatever comes of it, it does not trap, and only another invite can come of it.
+        let _ = Invite.parse(std.text.from_utf8_lossy(b))
+    }
+}
+
+test "an address survives the road, and a cookie is good for one address and for a while" {
+    let v6 = std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0x2001_0db8_0000_0001, lo: 7 }, 25_565u16)
+    for a in [v6, std.sys.SocketAddr.localhost(80u16), std.sys.SocketAddr.unspecified(0u16)] {
+        let b = std.bytes.Bytes.new()
+        push_address(mut b, a)
+        assert b.len() == ADDRESS && load_address(b, 0) == a
+    }
+    let (secret, now): ([u8; 32], u64) = ([3; 32], 1_000 * SECOND)
+    let c = cookie(secret, Way { at: v6 }, now, 0)
+    assert is_cookie(secret, Way { at: v6 }, now + 119 * SECOND, c)
+    assert !is_cookie(secret, Way { at: v6 }, now + 240 * SECOND, c)
+    assert !is_cookie(secret, Way { at: v6, link: 8u32 }, now, c)
+    assert !is_cookie(secret, Way { at: v6.with_port(1u16) }, now, c)
+    assert !is_cookie(secret, Way { at: v6 }, now, c[..15])
+}
+
+test "a bucket gives what it holds and then no more than its rate" {
+    let b = Bucket.full(10, 0)
+    let got: u64 = 0
+    for t in 0..10_000 { if b.take(1, 5, 10, t * MS) { got += 1 } }
+    assert got == 59
+    assert b.take(10, 5, 10, std.u64.MAX)
+}

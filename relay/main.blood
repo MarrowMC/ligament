@@ -1,0 +1,77 @@
+/// The relay as a program: one socket, one thread, nothing on disk and no address in what it says.
+namespace relay
+
+/// Datagrams taken in before the clock is looked at again.
+const BATCH: u64 = 64
+
+const USAGE: str = "usage: relay [--port N] [--rate KB] [--no-carry]
+
+  --port N     the UDP port to listen on (443)
+  --rate KB    what each link may carry in a second (2000)
+  --no-carry   only bring friends together, and carry no game"
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio } {
+    let (config, port): (Config, u64) = (Config {}, 443)
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(flag) {
+        let value = std.num.parse_u64(std.sys.Env.arg(i + 1) ?? "") ?? 0
+        if flag == "--no-carry" {
+            config.carries = false
+            i += 1
+        } else if flag == "--port" && value > 0 && value < 65_536 {
+            port = value
+            i += 2
+        } else if flag == "--rate" && value > 0 && value <= 1_000_000 {
+            config.rate = value * 1_000
+            i += 2
+        } else {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+    }
+    try { run(std.sys.SocketAddr.unspecified(port.to_u16()), config)? } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("relay: port $port: ${kind.message()}")
+        _ => std.sys.Stdio.eprintln("relay: the system gives no random bytes")
+    }
+    1
+}
+
+/// Runs until the socket fails for good.
+fn run(at: std.sys.SocketAddr, config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+    let relay = Relay.new(config, reach.load_32(std.sys.Random.bytes(32)?, 0))
+    let fd = std.sys.bind_udp(at)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    std.sys.Stdio.eprintln("The relay listens on UDP port ${std.sys.Net.local_port(fd)?}, and ${if config.carries { "carries the game where no direct way is found" } else { "carries no game" }}.")
+    let ready = Vec.with_capacity(std.sys.Poll.batch_capacity())
+    let (heard, said) = (std.bytes.Bytes.with_capacity(reach.LARGEST), std.bytes.Bytes.with_capacity(reach.LARGEST))
+    while true {
+        let now = std.sys.Clock.now()
+        if !relay.serve(fd, now, mut heard, mut said) { let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(relay.due() - now))? }
+    }
+}
+
+/// Takes in what has arrived and answers it or sends it on. True if there may be more.
+fn Relay.serve(mut r: Relay, fd: std.os.Fd, now: u64, mut heard: std.bytes.Bytes, mut said: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    r.sweep(now)
+    for _ in 0..BATCH {
+        heard.clear()
+        let from = try { std.sys.Net.recv_from(fd, mut heard, reach.LARGEST)?.addr } catch {
+            e => {
+                if e.kind is .WouldBlock { return false }
+                // One that was too long, or news of one we sent.
+                continue
+            }
+        }
+        // A datagram the network does not take is lost, like any other.
+        let _ = match r.receive(from, heard, now, mut said) {
+            .Nothing => 0
+            .Answer => std.sys.Net.send_to(fd, from, said) ?? 0
+            .Pass(to) => std.sys.Net.send_to(fd, to, heard) ?? 0
+        }
+    }
+    true
+}

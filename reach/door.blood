@@ -1,0 +1,304 @@
+/// Who may come in.
+///
+///     knock   1, 0 0 0 | guest's number 4 | Noise 96, with 56 of hello inside | mac 16 | cookie's mac 16
+///     answer  2, 0 0 0 | host's number 4 | guest's number 4 | Noise 48
+///     word    3, what, 0 0 | guest's number 4 | cookie 16
+///
+///     hello   when 8 | proof 16 | length 1 | name 31
+///
+/// The first mac needs the host's public key and the second a cookie that only came to the guest, as in
+/// WireGuard. Without the first a knock costs one hash. Many at once, and the second is asked for.
+///
+/// Each guest shares a secret of its own with the host, made of the invite's and the guest's key. Both can
+/// make it, so none has to be sent, and a lost answer locks nobody out. It lasts when the invite is gone.
+namespace reach
+
+const KNOCK: u8 = 1u8
+const ANSWER: u8 = 2u8
+const WORD: u8 = 3u8
+
+const HELLO: u64 = 56
+const NAME: u64 = 31
+const MAC_AT: u64 = 8 + wire.DIAL_OVER + HELLO
+pub const KNOCK_LEN: u64 = MAC_AT + 32
+const ANSWER_LEN: u64 = 12 + wire.ANSWER_OVER
+const WORD_LEN: u64 = 24
+const PROLOGUE: str = "ligament 1"
+
+const SAY_COOKIE: u8 = 0u8
+const SAY_WAIT: u8 = 1u8
+/// And from here on a `Why`.
+const SAY_NO: u8 = 2u8
+
+const INVITES: u64 = 16
+const DEVICES: u64 = 256
+const KNOCKS: u64 = 8
+/// Knocks that may cost a DH in a second, without a cookie and as many again with one.
+const WORK: u64 = 16
+/// Whoever waits repeats the knock, every two seconds in the end. After this long without, they have gone.
+const PATIENCE: u64 = 15 * SECOND
+const REPEAT_FIRST: u64 = 500 * MS
+const REPEAT_MOST: u64 = 2 * SECOND
+
+/// A device that was let in once, or shut out.
+pub struct Device {
+    pub who: [u8; 32]
+    pub secret: [u8; 32]
+    /// When its latest knock was made. An older one is a recording.
+    pub last: u64 = 0
+    pub blocked: bool = false
+}
+
+pub struct Knocker {
+    pub who: [u8; 32]
+    pub name: str
+    knock: wire.Knock
+    mac: [u8; 16]
+    secret: [u8; 32]
+    invite: [u8; 32]
+    last: u64
+    number: u32
+    way: Way
+    at: u64
+    no: Option<Why> = .None
+}
+
+pub struct Door {
+    key: [u8; 32]
+    mac_key: [u8; 32]
+    cookies: [u8; 32]
+    pub invites: Vec<Invite> = []
+    pub devices: Vec<Device> = []
+    /// Who waits for the owner's yes or no.
+    pub knocks: Vec<Knocker> = []
+    strangers: Bucket
+    proven: Bucket
+}
+
+priv fn mac_key(host: [u8; 32]) -> [u8; 32] { derive(host, b"ligament knock") }
+
+priv fn pair_secret(invite: [u8; 32], who: [u8; 32]) -> [u8; 32] {
+    let pre = derive(invite, b"ligament device")
+    derive(pre, who)
+}
+
+priv fn cookie_mac(cookie: [u8], knock: [u8]) -> [u8; 16] {
+    let key: [u8; 32] = [0; 32]
+    for i in 0..16 { key[i] = cookie[i] }
+    mac(key, knock[..MAC_AT + 16])
+}
+
+priv fn say(what: u8, number: u32, cookie: [u8; 16], mut out: std.bytes.Bytes) {
+    out.push_u32_le(WORD.to_u32() | (what.to_u32() << 8))
+    out.push_u32_le(number)
+    out.push_bytes(cookie)
+}
+
+fn say_no(why: Why, number: u32, mut out: std.bytes.Bytes) { say(SAY_NO + why.code(), number, [0; 16], mut out) }
+
+fn Door.new(key: [u8; 32], cookies: [u8; 32]) -> Door {
+    let full = Bucket.full(WORK, 0)
+    Door { key, mac_key: mac_key(std.crypto.x25519_public(key)), cookies, strangers: full, proven: full }
+}
+
+/// Takes in a knock. Whoever comes back is to be let in, and `out` is what to say to anyone else.
+fn Door.hear(mut d: Door, way: Way, msg: [u8], now: u64, wall: u64, mut out: std.bytes.Bytes) -> Option<Knocker> {
+    if msg.len() != KNOCK_LEN || !std.crypto.ct_eq(mac(d.mac_key, msg[..MAC_AT]), msg[MAC_AT..MAC_AT + 16]) { return .None }
+    let number = std.bytes.load_u32_le(msg, 4)
+    let tag = load_16(msg, MAC_AT)
+    for i in 0..d.knocks.len() {
+        if d.knocks[i].mac != tag { continue }
+        d.knocks[i].at = now
+        d.knocks[i].way = way
+        if d.knocks[i].no is .Some(why) { say_no(why, number, mut out) } else { say(SAY_WAIT, number, [0; 16], mut out) }
+        return .None
+    }
+    let proven = false
+    for age in 0..2 { if std.crypto.ct_eq(cookie_mac(cookie(d.cookies, way, now, age), msg), msg[MAC_AT + 16..]) { proven = true } }
+    if proven && !d.proven.take(1, WORK, WORK, now) { return .None }
+    if !proven && !d.strangers.take(1, WORK, WORK, now) {
+        say(SAY_COOKIE, number, cookie(d.cookies, way, now, 0), mut out)
+        return .None
+    }
+
+    let hello = std.bytes.Bytes.with_capacity(HELLO)
+    let knock = wire.Knock.read(d.key, PROLOGUE, msg[8..MAC_AT], mut hello) ?? return .None
+    if hello.len() != HELLO { return .None }
+    let k = Knocker {
+        who: knock.who, name: tidy(hello.view_of()[25..25 + std.num.min(hello.byte(24).to_u64(), NAME)])
+        knock: move knock, mac: tag, secret: [0; 32], invite: [0; 32]
+        last: std.bytes.load_u64_le(hello, 0), number, way, at: now
+    }
+    let proof = hello.view_of()[8..24]
+    let known = d.find(k.who)
+    if known is .Some(i) {
+        if k.last <= d.devices[i].last {
+            k.knock.wipe()
+            return .None
+        }
+        d.devices[i].last = k.last
+        if d.devices[i].blocked { return k.turn_away(.Refused, mut out) }
+        k.secret = d.devices[i].secret
+        if proves(k.secret, hello, proof) { return .Some(move k) }
+    }
+    for v in d.invites {
+        k.secret = pair_secret(v.secret, k.who)
+        if v.is_over(wall) || !proves(k.secret, hello, proof) { continue }
+        k.invite = v.secret
+        if known is .Some(_) || !v.terms.ask_first { return d.let_in(move k) }
+        return d.wait(move k, mut out)
+    }
+    k.turn_away(.BadInvite, mut out)
+}
+
+/// Says no, and forgets what the knock was read with.
+priv fn Knocker.turn_away(mut k: Knocker, why: Why, mut out: std.bytes.Bytes) -> Option<Knocker> {
+    say_no(why, k.number, mut out)
+    k.no = .Some(why)
+    k.knock.wipe()
+    .None
+}
+
+/// A name as it can be shown: without what would steer a terminal or turn text around.
+priv fn tidy(name: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(NAME)
+    let text = std.text.from_utf8_lossy(name)
+    for c in text.chars() {
+        if c < 32 || (c >= 127 && c < 160) || (c >= 0x200b && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) { continue }
+        let _ = out.push_scalar(c)
+    }
+    out.to_str() ?? ""
+}
+
+priv fn proves(secret: [u8; 32], hello: [u8], proof: [u8]) -> bool { std.crypto.ct_eq(mac(secret, hello[..8]), proof) }
+
+fn Door.find(d: Door, who: [u8; 32]) -> Option<u64> {
+    for i in 0..d.devices.len() { if d.devices[i].who == who { return .Some(i) } }
+    .None
+}
+
+/// Has them wait for the owner. A device waits once, and what it says last counts.
+priv fn Door.wait(mut d: Door, move k: Knocker, mut out: std.bytes.Bytes) -> Option<Knocker> {
+    for i in 0..d.knocks.len() {
+        if d.knocks[i].who != k.who { continue }
+        if d.knocks[i].last < k.last { d.knocks[i] = move k }
+        return .None
+    }
+    if d.knocks.len() == KNOCKS { return k.turn_away(.Full, mut out) }
+    say(SAY_WAIT, k.number, [0; 16], mut out)
+    d.knocks.push(move k)
+    .None
+}
+
+/// Remembers the device, and spends an invite that is good for one.
+priv fn Door.let_in(mut d: Door, move k: Knocker) -> Option<Knocker> {
+    let now = Device { who: k.who, secret: k.secret, last: k.last }
+    if d.find(k.who) is .Some(i) {
+        d.devices[i] = move now
+        return .Some(move k)
+    }
+    let v = d.invites.find_index({ v => v.secret == k.invite }) ?? return .None
+    if d.invites[v].terms.one_use { let _ = d.invites.try_remove(v) }
+    if d.devices.len() == DEVICES { let _ = d.devices.try_remove(d.devices.find_index({ o => !o.blocked }) ?? 0) }
+    d.devices.push(move now)
+    .Some(move k)
+}
+
+/// The owner's answer to a knock. A no is said when they knock again, which they do until they hear it.
+fn Door.decide(mut d: Door, who: [u8; 32], yes: bool) -> Option<Knocker> {
+    let i = d.knocks.find_index({ k => k.who == who && k.no is .None }) ?? return .None
+    let unsaid = std.bytes.Bytes.new()
+    if !yes { return d.knocks[i].turn_away(.Refused, mut unsaid) }
+    // Another device was quicker, or the invite was taken back.
+    if d.invites.find_index({ v => v.secret == d.knocks[i].invite }) is .None { return d.knocks[i].turn_away(.BadInvite, mut unsaid) }
+    d.let_in(d.knocks.try_remove(i)?)
+}
+
+/// The first of those who wait for a yes or no.
+pub fn Door.waits(d: Door) -> Option<u64> { d.knocks.find_index({ k => k.no is .None }) }
+
+/// Adds an invite. The oldest one goes if there are too many.
+pub fn Door.invite(mut d: Door, move i: Invite) {
+    if d.invites.len() == INVITES { let _ = d.invites.try_remove(0) }
+    d.invites.push(move i)
+}
+
+/// Takes an invite back. Devices it let in stay known.
+pub fn Door.revoke(mut d: Door, secret: [u8; 32]) { d.invites.retain { v => v.secret != secret } }
+
+fn Door.block(mut d: Door, who: [u8; 32]) {
+    d.knocks.retain { k => k.who != who }
+    if d.find(who) is .Some(i) { d.devices[i].blocked = true }
+}
+
+fn Door.sweep(mut d: Door, now: u64) {
+    for k in mut d.knocks { if now >= k.at + PATIENCE { k.knock.wipe() } }
+    d.knocks.retain { k => now < k.at + PATIENCE }
+}
+
+/// A guest's knock, and what it takes to hear the answer.
+struct Dialling {
+    dial: wire.Dial
+    secret: [u8; 32]
+    knock: std.bytes.Bytes
+    number: u32
+    next: u64 = 0
+    tries: u64 = 0
+    /// When anything was heard last, or when it began.
+    heard: Option<u64> = .None
+}
+
+/// `when` is the wall clock, and has to be larger each time this device dials.
+fn Dialling.new(key: [u8; 32], to: Invite, name: str, when: u64, mut dice: Dice) -> Dialling fails { wire.Refused } {
+    let secret = pair_secret(to.secret, std.crypto.x25519_public(key))
+    let hello = std.bytes.Bytes.with_capacity(HELLO)
+    hello.push_u64_le(when)
+    let proof = mac(secret, hello)
+    hello.push_bytes(proof)
+    let short = std.text.floor_char_boundary(name, std.num.min(name.len(), NAME))
+    hello.push_byte(short.to_u8())
+    hello.push_bytes(std.bytes.of_str(name).view_of()[..short])
+    hello.resize(HELLO, 0u8)
+    let number = dice.number()
+    let knock = std.bytes.Bytes.with_capacity(KNOCK_LEN)
+    knock.push_u32_le(KNOCK.to_u32())
+    knock.push_u32_le(number)
+    let dial = wire.Dial.begin(key, to.host, dice.roll(), PROLOGUE, hello, mut knock)?
+    let first = mac(mac_key(to.host), knock)
+    knock.push_bytes(first)
+    knock.resize(KNOCK_LEN, 0u8)
+    Dialling { dial: move dial, secret, knock: move knock, number }
+}
+
+/// What the host says without having let us in.
+@derive(Copy) enum Said {
+    Nothing
+    Wait
+    Again
+    No(Why)
+}
+
+fn Dialling.word(mut d: Dialling, msg: [u8]) -> Said {
+    if msg.len() != WORD_LEN || std.bytes.load_u32_le(msg, 4) != d.number { return .Nothing }
+    if msg[1] == SAY_WAIT { return .Wait }
+    if msg[1] >= SAY_NO { return .No(Why.of(msg[1] - SAY_NO)) }
+    let second = cookie_mac(msg[8..24], d.knock)
+    let _ = std.slice.copy_bytes(mut d.knock.slice_mut(MAC_AT + 16, KNOCK_LEN), second)
+    .Again
+}
+
+/// The keys, and the host's number for the session.
+fn Dialling.answer(mut d: Dialling, msg: [u8]) -> Option<(wire.Keys, u32)> {
+    if msg.len() != ANSWER_LEN || std.bytes.load_u32_le(msg, 8) != d.number { return .None }
+    let none = std.bytes.Bytes.new()
+    let keys = d.dial.finish(d.secret, msg[12..], mut none) ?? return .None
+    .Some((move keys, std.bytes.load_u32_le(msg, 4)))
+}
+
+/// Lets them in: the answer to send, and the keys it leaves us with.
+fn Knocker.answer(mut k: Knocker, number: u32, once: [u8; 32], mut out: std.bytes.Bytes) -> wire.Keys fails { wire.Refused } {
+    out.push_u32_le(ANSWER.to_u32())
+    out.push_u32_le(number)
+    out.push_u32_le(k.number)
+    k.knock.answer(k.secret, once, b"", mut out)?
+}

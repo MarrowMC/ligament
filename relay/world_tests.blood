@@ -1,0 +1,357 @@
+/// A host, guests, the relay and the routers between them, all pretend. The road loses, delays and
+/// reorders, and does the same again for the same seed. Time is a number that is moved on.
+namespace relay
+
+@derive(Copy, Eq, Show) priv enum Nat {
+    /// Lets everyone in by a port that was once used to send.
+    Cone
+    /// Only addresses that were sent to, from any port.
+    Address
+    /// Only addresses and ports that were sent to.
+    Port
+    /// And uses another port for each of them, so nobody can be told which.
+    Symmetric
+}
+
+@derive(Copy) priv struct Hole { port: u16, to: std.sys.SocketAddr }
+
+/// A home: one program behind one router.
+priv struct Home { nat: Nat, ip: u32, inside: std.sys.SocketAddr, port: u16 = 40_000u16, holes: Vec<Hole> = [] }
+
+priv fn at(ip: u32, port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), port) }
+
+priv fn Home.out(mut h: Home, to: std.sys.SocketAddr) -> std.sys.SocketAddr {
+    for o in h.holes { if o.to == to { return at(h.ip, o.port) } }
+    let port = if h.nat is .Symmetric { h.port + h.holes.len().to_u16() + 1u16 } else { h.port }
+    h.holes.push(Hole { port, to })
+    at(h.ip, port)
+}
+
+priv fn Home.lets_in(h: Home, port: u16, from: std.sys.SocketAddr) -> bool {
+    h.holes.find_index({ o => o.port == port && match h.nat {
+        .Cone => true
+        .Address => o.to.ip() == from.ip()
+        .Port | .Symmetric => o.to == from
+    } }) is .Some(_)
+}
+
+priv struct Parcel { at: u64, from: std.sys.SocketAddr, to: std.sys.SocketAddr, home: u64, bytes: std.bytes.Bytes }
+
+priv struct World {
+    relay: Relay
+    host: reach.Host
+    guests: Vec<reach.Guest>
+    /// The host's, then each guest's.
+    homes: Vec<Home>
+    parcels: Vec<Parcel> = []
+    rng: std.rand.Rng
+    now: u64 = 5_000_000_000
+    loss: u64 = 0
+    jitter: u64 = 0
+    /// Nothing gets through except by the relay.
+    cut: bool = false
+    dead_relay: bool = false
+    carried: u64 = 0
+    direct: u64 = 0
+}
+
+const RELAY: u32 = 0x09090909
+
+priv fn random(mut rng: std.rand.Rng) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = rng.below(256).to_u8() }
+    out
+}
+
+priv fn setup(home: Home, hidden: bool) -> reach.Config {
+    reach.Config { relay: at(RELAY, 443u16), hidden, near: [home.inside] }
+}
+
+priv fn world(seed: u64, host: Nat, config: Config) -> World {
+    let rng = std.rand.seeded(seed + 1)
+    let home = Home { nat: host, ip: 0x01010101, inside: at(0xc0a80005, 5_000u16) }
+    World {
+        relay: Relay.new(config, random(mut rng))
+        host: reach.Host.new(random(mut rng), random(mut rng), setup(home, false))
+        guests: [], homes: [move home], rng: move rng
+    }
+}
+
+priv fn join(mut w: World, invite: reach.Invite, nat: Nat, hidden: bool) -> u64 {
+    let n = w.guests.len().to_u32()
+    let home = Home { nat, ip: 0x02020202 + n, inside: at(0xc0a80105 + n * 256, 5_000u16) }
+    let key = random(mut w.rng)
+    w.guests.push(reach.Guest.new(key, random(mut w.rng), invite, "Guest $n", 1_000 + n.to_u64(), setup(home, hidden)) ?? return 99)
+    w.homes.push(move home)
+    n.to_u64()
+}
+
+priv fn World.put(mut w: World, home: u64, to: std.sys.SocketAddr, bytes: [u8]) {
+    if w.rng.below(1_000) < w.loss { return }
+    let from = w.homes[home].out(to)
+    let relayed = to == at(RELAY, 443u16)
+    if relayed { w.carried += 1 } else { w.direct += 1 }
+    if (relayed && w.dead_relay) || (!relayed && w.cut) { return }
+    // Through the relay is the longer way round.
+    let wait = 15_000_000 + if w.jitter > 0 { w.rng.below(w.jitter) } else { 0 }
+    let own = std.bytes.Bytes.with_capacity(bytes.len())
+    own.push_bytes(bytes)
+    w.parcels.push(Parcel { at: w.now + wait, from, to, home, bytes: move own })
+}
+
+/// Moves on to the next moment at which something happens, but not past `until`.
+priv fn World.step(mut w: World, until: u64) -> bool {
+    let out = std.bytes.Bytes.with_capacity(reach.LARGEST)
+    while w.host.send(mut out, w.now) is .Some(to) { w.put(0, to, out) }
+    for i in 0..w.guests.len() { while w.guests[i].send(mut out, w.now) is .Some(to) { w.put(i + 1, to, out) } }
+    let next = std.num.min(w.host.due(w.now), std.num.max(w.relay.due(), w.now))
+    for g in w.guests { next = std.num.min(next, g.due(w.now)) }
+    for p in w.parcels { next = std.num.min(next, p.at) }
+    if next > until { w.now = until; return false }
+    w.now = std.num.max(next, w.now + 1_000)
+    w.relay.sweep(w.now)
+    let i: u64 = 0
+    while i < w.parcels.len() {
+        if w.parcels[i].at > w.now { i += 1; continue }
+        let p = w.parcels.try_remove(i) ?? return false
+        w.arrive(move p, mut out)
+    }
+    true
+}
+
+priv fn World.arrive(mut w: World, move p: Parcel, mut out: std.bytes.Bytes) {
+    if p.to == at(RELAY, 443u16) {
+        match w.relay.receive(p.from, p.bytes, w.now, mut out) {
+            .Nothing => ()
+            .Answer => w.back(p.from, out)
+            .Pass(to) => w.back(to, p.bytes)
+        }
+        return
+    }
+    w.enter(p.from, p.to, p.bytes)
+}
+
+/// The relay sends.
+priv fn World.back(mut w: World, to: std.sys.SocketAddr, bytes: [u8]) {
+    if w.rng.below(1_000) < w.loss { return }
+    let own = std.bytes.Bytes.with_capacity(bytes.len())
+    own.push_bytes(bytes)
+    w.enter(at(RELAY, 443u16), to, own)
+}
+
+priv fn World.enter(mut w: World, from: std.sys.SocketAddr, to: std.sys.SocketAddr, bytes: std.bytes.Bytes) {
+    for i in 0..w.homes.len() {
+        let .V4(ip) = to.ip() else { continue }
+        if w.homes[i].ip != ip.bits() || !w.homes[i].lets_in(to.port(), from) { continue }
+        if i == 0 { w.host.receive(from, bytes, w.now, 0) } else { w.guests[i - 1].receive(from, bytes, w.now) }
+    }
+}
+
+priv fn World.run(mut w: World, ms: u64) {
+    let until = w.now + ms * reach.MS
+    while w.step(until) {}
+}
+
+priv fn open_house() -> reach.Terms { reach.Terms { one_use: false, ask_first: false } }
+
+priv fn pattern(at: u64) -> u8 { ((at * 2_654_435_761) >> 13).to_u8() }
+
+/// Sends `size` bytes each way between the host and a guest and checks each. At `at_ms`, `what` happens.
+priv fn World.talk(mut w: World, g: u64, size: u64, at_ms: u64, what: (mut World) -> ()) -> bool {
+    let from = w.now
+    let id = w.guests[g].node.peers[0].session.open(false) ?? return false
+    let number = w.guests[g].node.peers[0].theirs
+    let (put_a, put_b, got_a, got_b, done): (u64, u64, u64, u64, bool) = (0, 0, 0, 0, false)
+    let piece = std.bytes.Bytes.with_capacity(8_192)
+    while got_a < size || got_b < size {
+        if !done && w.now >= from + at_ms * reach.MS { what(mut w); done = true }
+        if w.now > from + 120 * reach.SECOND || w.guests[g].node.peers.is_empty() { return false }
+        let h = w.host.node.peers.find_index({ p => p.number == number }) ?? return false
+        piece.clear()
+        for k in 0..std.num.min(size - put_a, 4_000) { piece.push_byte(pattern(put_a + k)) }
+        put_a += w.guests[g].node.peers[0].session.write(id, piece)
+        piece.clear()
+        for k in 0..std.num.min(size - put_b, 4_000) { piece.push_byte(pattern(put_b + k + 77)) }
+        if got_b > 0 { put_b += w.host.node.peers[h].session.write(id, piece) }
+        let _ = w.step(w.now + 50 * reach.MS)
+        piece.clear()
+        let h = w.host.node.peers.find_index({ p => p.number == number }) ?? return false
+        let n = w.host.node.peers[h].session.read(id, mut piece, 8_192)
+        for k in 0..n { if piece.byte(k) != pattern(got_b + k) { return false } }
+        got_b += n
+        piece.clear()
+        if w.guests[g].node.peers.is_empty() { return false }
+        let n = w.guests[g].node.peers[0].session.read(id, mut piece, 8_192)
+        for k in 0..n { if piece.byte(k) != pattern(got_a + k + 77) { return false } }
+        got_a += n
+    }
+    done || at_ms == 0
+}
+
+priv fn World.is_direct(w: World, g: u64) -> bool {
+    w.guests[g].node.peers.len() == 1 && w.guests[g].node.peers[0].is_direct() && w.host.node.peers.len() > g && w.host.node.peers[g].is_direct()
+}
+
+test "a direct way is found wherever the routers allow one, and the relay carries on where not" {
+    let all: [Nat; 4] = [.Cone, .Address, .Port, .Symmetric]
+    for a in all {
+        for b in all {
+            let w = world(3, a, Config {})
+            let i = w.host.invite(open_house())
+            let g = join(mut w, i, b, false)
+            w.run(300)
+            // Data flows before any direct way is known.
+            assert w.guests[g].node.peers.len() == 1
+            assert w.talk(g, 60_000, 0, { mut _ => () })
+            w.run(3_000)
+            let hard = (a is .Symmetric && b is .Port | .Symmetric) || (b is .Symmetric && a is .Port)
+            assert w.is_direct(g) == !hard
+            assert w.talk(g, 60_000, 0, { mut _ => () })
+        }
+    }
+}
+
+test "a bad road only makes it slower" (seed: u64) {
+    let w = world(seed, .Port, Config {})
+    w.loss = 100
+    w.jitter = 20_000_000
+    let i = w.host.invite(open_house())
+    // An invite is shown once the room is held.
+    while w.host.node.place.seen is .None { let _ = w.step(w.now + reach.SECOND) }
+    let g = join(mut w, i, .Port, false)
+    w.run(9_000)
+    assert w.guests[g].node.peers.len() == 1
+    assert w.talk(g, 60_000, 0, { mut _ => () })
+    w.run(5_000)
+    assert w.is_direct(g)
+}
+
+test "the direct way dies in the middle and not a byte is lost" (seed: u64) {
+    let w = world(seed, .Port, Config {})
+    w.loss = 10
+    let i = w.host.invite(open_house())
+    let g = join(mut w, i, .Port, false)
+    w.run(4_000)
+    assert w.is_direct(g)
+    let from = w.now
+    assert w.talk(g, 2_000_000, 200, { mut w => w.cut = true })
+    // Three seconds to notice, and then the relay has it.
+    assert w.now - from < 14 * reach.SECOND
+    assert !w.is_direct(g)
+    w.cut = false
+    w.run(9_000)
+    assert w.is_direct(g)
+}
+
+test "a friend whose address changes is followed, on either way" (seed: u64) {
+    let w = world(seed, .Port, Config {})
+    let i = w.host.invite(open_house())
+    let g = join(mut w, i, .Cone, false)
+    w.run(3_000)
+    assert w.is_direct(g)
+    let from = w.now
+    assert w.talk(g, 1_000_000, 200, { mut w => { w.homes[1].ip = 0x07070707; w.homes[1].holes = []; w.homes[1].port = 50_000u16 } })
+    assert w.now - from < 12 * reach.SECOND
+    w.run(20_000)
+    assert w.is_direct(g)
+    // And with only the relay, for either side.
+    w.cut = true
+    w.run(6_000)
+    for k in 0..2 {
+        w.homes[k].ip += 5u32
+        w.homes[k].holes = []
+        w.run(17_000)
+        assert w.talk(g, 100_000, 0, { mut _ => () })
+    }
+}
+
+test "always through the relay sends nothing direct and tells the friend no address" {
+    let w = world(8, .Cone, Config {})
+    let i = w.host.invite(open_house())
+    let g = join(mut w, i, .Cone, true)
+    w.run(5_000)
+    assert w.talk(g, 100_000, 0, { mut _ => () })
+    assert w.direct == 0
+    assert w.guests[g].node.peers[0].paths.len() == 1 && w.host.node.peers[0].paths.len() == 1
+}
+
+test "a relay that carries nothing still brings two friends together" {
+    let w = world(9, .Port, Config { carries: false })
+    let i = w.host.invite(open_house())
+    let g = join(mut w, i, .Port, false)
+    w.run(2_000)
+    assert w.is_direct(g)
+    assert w.talk(g, 300_000, 0, { mut _ => () })
+    // Where no direct way is to be had, both are told so.
+    let j = join(mut w, i, .Symmetric, false)
+    w.run(20_000)
+    assert w.guests[j].node.over == .Some(.NoWay)
+    assert w.is_direct(g)
+}
+
+test "seven friends play at once and the eighth is told there is no room" {
+    let w = world(10, .Port, Config {})
+    let i = w.host.invite(open_house())
+    for _ in 0..7 { let _ = join(mut w, i, .Port, false) }
+    w.run(4_000)
+    assert w.host.node.peers.len() == 7
+    for g in 0..7 { assert w.talk(g, 20_000, 0, { mut _ => () }) }
+    let g = join(mut w, i, .Port, false)
+    w.run(3_000)
+    assert w.guests[g].node.over == .Some(.Full)
+    assert w.host.node.peers.len() == 7
+}
+
+test "the relay is restarted, while nobody says anything and while they do" {
+    let w = world(11, .Port, Config {})
+    let i = w.host.invite(open_house())
+    let g = join(mut w, i, .Symmetric, false)
+    w.run(3_000)
+    assert !w.is_direct(g)
+    w.dead_relay = true
+    w.run(20_000)
+    w.dead_relay = false
+    let (a, b) = (random(mut w.rng), random(mut w.rng))
+    w.relay = Relay.new(Config {}, a)
+    let from = w.now
+    assert w.talk(g, 400_000, 0, { mut _ => () })
+    assert w.now - from < 8 * reach.SECOND
+    let from = w.now
+    assert w.talk(g, 2_000_000, 300, { mut w => w.relay = Relay.new(Config {}, b) })
+    assert w.now - from < 8 * reach.SECOND
+}
+
+test "a friend who comes just after the relay was restarted gets in, and one without a host is told" {
+    let w = world(13, .Port, Config {})
+    let i = w.host.invite(open_house())
+    w.run(1_000)
+    let seed = random(mut w.rng)
+    // The host has just said that it is there, and does so again in five seconds.
+    w.relay = Relay.new(Config {}, seed)
+    let g = join(mut w, i, .Port, false)
+    w.run(7_000)
+    assert w.guests[g].node.over is .None && w.guests[g].node.peers.len() == 1
+    let nobody = reach.Invite { host: random(mut w.rng), ..i }
+    let h = join(mut w, nobody, .Port, false)
+    w.run(8_000)
+    assert w.guests[h].node.over == .Some(.NotHosting)
+    assert !w.guests[h].node.events.any({ e => e is .NoRelay })
+}
+
+test "a friend who is gone without a goodbye is missed, and one with a goodbye is not waited for" {
+    let w = world(12, .Port, Config {})
+    let i = w.host.invite(open_house())
+    let (a, b) = (join(mut w, i, .Port, false), join(mut w, i, .Port, false))
+    w.run(3_000)
+    w.guests[a].node.peers[0].session.leave()
+    w.run(200)
+    assert w.host.node.peers.len() == 1
+    w.cut = true
+    w.dead_relay = true
+    w.run(31_000)
+    assert w.host.node.peers.is_empty() && w.guests[b].node.over == .Some(.Silent)
+    // The program is not left waiting for something else to happen.
+    assert w.guests[b].due(w.now) == w.now && w.host.node.over is .None
+    let told = [why for e in w.host.node.events if e is .Gone { why, .. }]
+    assert told == [.Left, .Silent]
+}

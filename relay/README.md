@@ -1,0 +1,59 @@
+# relay
+
+Lets two friends find each other, and carries their game when no direct way is found. It listens on one UDP
+port, keeps nothing on disk and says no address in what it prints.
+
+**Nobody has audited this**, nor the crypto of Blood that it uses. What it carries is sealed between the two
+friends. The relay cannot read it, but it does see their addresses, when they play and how much they send.
+
+## Run it
+
+With Blood 0.0.21, from the top of the repository:
+
+```sh
+blood build relay.main --release --opt s -o out/relay      # out/relay.exe on Windows
+./out/relay --port 4433
+```
+
+| | |
+| --- | --- |
+| `--port N` | The UDP port, 443 if not said |
+| `--rate KB` | What each link may carry in a second, both ways together, 2000 if not said |
+| `--no-carry` | Only bring friends together. Friends without a direct way are told so |
+
+There is no key to keep. A new one is made at each start, and hosts are back within seconds.
+
+## How it works
+
+A host holds a room, named by a hash of its public key. A guest who has an invite can work out that name and
+asks for a link into the room. From then on whatever one end sends over the link goes to the other, as it is.
+The packets are at the top of `reach/road.blood`.
+
+- Nothing is kept, and no answer is larger than the question, until an address has sent back its cookie.
+- A room belongs to who has the key behind its name. Whoever has only the link cannot take it.
+- A carried packet costs a look at two tables: no hash, no copy, no memory.
+
+## Limits
+
+| | |
+| --- | --- |
+| Rooms | 16,384 |
+| Links into a room | 8 |
+| Rooms and links for one address | 64, and new ones at 2 a second after a first 32 |
+| Addresses that hold something | 65,536 |
+| Silence | 50 seconds ends a room or a link |
+| Memory | A link is 56 bytes. With all its tables, a room takes about 400 bytes, 680 with one link and 1,350 with eight |
+
+## Measured
+
+On one Windows 11 PC, over loopback, with the relay, both friends and the test program sharing it: 200 MB went
+through at 27 to 70 MB/s, which was 27,000 to 75,000 packets carried in a second at 43 to 82% of one core. The
+part without the socket takes 25 ns for a packet.
+
+On a Linux server, with everything on four cores of a Xeon E5-2680 v4, 50 MB went there and back at once at 35 to 55 MB/s
+each way, and a small message in 0.7 to 1.1 ms, against 0.2 to 0.3 ms without the tunnel. That is both ways of getting there,
+direct and through the relay.
+
+```sh
+blood test relay
+```

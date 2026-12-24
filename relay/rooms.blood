@@ -1,0 +1,231 @@
+/// The rooms hosts hold and the links into them. It owns no socket and no clock.
+///
+/// A stranger costs a hash or two, and nothing is kept, until a cookie has come back from their
+/// address. Then what they may have is counted by address. A packet that is carried costs a look at
+/// two tables: no hash, no copy and no memory.
+namespace relay
+
+/// Rooms at once, links into one, and rooms and links together for one address. Seven friends can
+/// play, and one more link lets a friend whose address changed in before the old one is forgotten.
+const ROOMS: u64 = 16_384
+const LINKS: u64 = 8
+const EACH: u64 = 64
+const SOURCES: u64 = 65_536
+/// Without a word for this long, a room or a link is gone. Both speak every 15 seconds.
+const QUIET: u64 = 50 * reach.SECOND
+const SWEEP: u64 = 5 * reach.SECOND
+/// New rooms and links an address may ask for in a second, and at once. A new room costs a DH.
+const TRIES: u64 = 2
+const TRIES_MOST: u64 = 32
+/// What a link may carry when the relay carries nothing: enough for two friends to find each other.
+const WHISPER: u64 = 2_048
+const WHISPER_MOST: u64 = 16_384
+
+@derive(Copy) pub struct Config {
+    /// Whether the game may go through here.
+    pub carries: bool = true
+    /// Bytes a second for each link, both ways together.
+    pub rate: u64 = 2_000_000
+}
+
+@derive(Copy) priv struct Link { guest: std.sys.SocketAddr, at: u64, bucket: reach.Bucket }
+
+priv struct Room { name: Name, host: std.sys.SocketAddr, key: [u8; 32], at: u64, links: Vec<Link> }
+
+@derive(Copy, Eq) priv struct Name { id: [u8; 16] }
+impl std.SipHash for Name { fn sip_hash(x: Self, key: std.crypto.SipKey) -> u64 { key.hash13(x.id) } }
+
+/// What one address holds, and how fast it may ask for more.
+@derive(Copy) priv struct Source { held: u64, tries: reach.Bucket }
+
+pub struct Relay {
+    config: Config
+    secret: [u8; 32]
+    public: [u8; 32]
+    cookies: [u8; 32]
+    /// A link's number is its room's place here plus one, times 8, plus its place in the room.
+    rooms: Vec<Room> = []
+    empty: Vec<u64> = []
+    names: std.SecureMap<Name, u64>
+    sources: std.SecureMap<u64, Source>
+    sweep_at: u64 = 0
+}
+
+/// `seed` is 32 random bytes. The key made of them is worth nothing after a restart, so it is not kept.
+pub fn Relay.new(config: Config, seed: [u8; 32]) -> Relay {
+    let dice = reach.Dice.new(seed)
+    let secret = dice.roll()
+    let sip = std.crypto.SipKey.from_bytes(reach.load_16(dice.roll(), 0))
+    Relay {
+        config, secret, public: std.crypto.x25519_public(secret), cookies: dice.roll()
+        names: std.SecureMap.with_key(sip), sources: std.SecureMap.with_key(sip)
+    }
+}
+
+/// What to do about a datagram.
+@derive(Copy, Eq) pub enum Then {
+    Nothing
+    /// Send `out` back to where it came from.
+    Answer
+    /// Send the datagram itself on, as it is.
+    Pass(std.sys.SocketAddr)
+}
+
+pub fn Relay.receive(mut r: Relay, from: std.sys.SocketAddr, datagram: [u8], now: u64, mut out: std.bytes.Bytes) -> Then {
+    out.clear()
+    let len = datagram.len()
+    if len == 0 || len > reach.LARGEST { return .Nothing }
+    let kind = datagram[0]
+    if kind == reach.CARRY && len > reach.CARRY_OVER { return r.carry(from, datagram, now, mut out) }
+    if kind == reach.HOLD && len == reach.HOLD_LEN { return r.hold(from, datagram, now, mut out) }
+    if kind == reach.ASK && len == reach.ASK_LEN { return r.ask(from, datagram, now, mut out) }
+    .Nothing
+}
+
+priv fn Relay.carry(mut r: Relay, from: std.sys.SocketAddr, datagram: [u8], now: u64, mut out: std.bytes.Bytes) -> Then {
+    let number = std.bytes.load_u32_le(datagram, 1)
+    let (at, i) = (number.to_u64() / LINKS, number.to_u64() % LINKS)
+    if at > 0 && at <= r.rooms.len() && i < r.rooms[at - 1].links.len() && now < r.rooms[at - 1].links[i].at + QUIET {
+        let (host, guest) = (r.rooms[at - 1].host, r.rooms[at - 1].links[i].guest)
+        if from == host || from == guest {
+            if from == guest { r.rooms[at - 1].links[i].at = now }
+            let (rate, most) = r.pace()
+            if !r.rooms[at - 1].links[i].bucket.take(datagram.len(), rate, most, now) { return .Nothing }
+            return .Pass(if from == host { guest } else { host })
+        }
+    }
+    out.push_byte(reach.LOST)
+    out.push_u32_le(number)
+    .Answer
+}
+
+priv fn Relay.pace(r: Relay) -> (u64, u64) {
+    // A fifth of a second at once, so that a burst of new chunks is not cut into pieces.
+    if r.config.carries { (r.config.rate, std.num.max(r.config.rate / 5, WHISPER_MOST)) } else { (WHISPER, WHISPER_MOST) }
+}
+
+priv fn Relay.hold(mut r: Relay, from: std.sys.SocketAddr, ask: [u8], now: u64, mut out: std.bytes.Bytes) -> Then {
+    let given = ask[33..49]
+    if !r.knows(from, given, now) {
+        r.cookie(from, now, mut out)
+        out.push_bytes(r.public)
+        return .Answer
+    }
+    let host = reach.load_32(ask, 1)
+    let name = Name { id: reach.room_of(host) }
+    let known = r.names.get_cloned(name)
+    if known is .None && !r.may(from, now) { return refuse(given, .Full, mut out) }
+    let key = if known is .Some(at) { r.rooms[at].key } else { reach.room_key(r.secret, host) ?? return .Nothing }
+    // Their address is proven, but the room belongs to whoever has the key behind its name.
+    if !std.crypto.ct_eq(reach.mac(key, ask[..49]), ask[49..]) { return .Nothing }
+    if known is .Some(at) {
+        r.rooms[at].host = from
+        r.rooms[at].at = now
+    } else {
+        let room = Room { name, host: from, key, at: now, links: [] }
+        let at = r.empty.try_pop() ?? r.rooms.len()
+        if at == r.rooms.len() { r.rooms.push(move room) } else { r.rooms[at] = move room }
+        r.names.insert(name, at)
+        r.took(from)
+    }
+    r.give(given, from, 0u32, mut out)
+}
+
+priv fn Relay.ask(mut r: Relay, from: std.sys.SocketAddr, ask: [u8], now: u64, mut out: std.bytes.Bytes) -> Then {
+    let given = ask[17..33]
+    if !r.knows(from, given, now) {
+        r.cookie(from, now, mut out)
+        return .Answer
+    }
+    let at = r.names.get_cloned(Name { id: reach.load_16(ask, 1) }) ?? return refuse(given, .NotHosting, mut out)
+    let free = r.rooms[at].links.len()
+    for i in 0..r.rooms[at].links.len() {
+        let l = r.rooms[at].links[i]
+        // The answer was lost, and they ask again.
+        if l.guest == from && now < l.at + QUIET { return r.give(given, from, ((at + 1) * LINKS + i).to_u32(), mut out) }
+        if now >= l.at + QUIET { free = i }
+    }
+    if free == LINKS || !r.may(from, now) { return refuse(given, .Full, mut out) }
+    let (_, most) = r.pace()
+    let link = Link { guest: from, at: now, bucket: reach.Bucket.full(most, now) }
+    if free == r.rooms[at].links.len() { r.rooms[at].links.push(move link) } else { r.rooms[at].links[free] = move link }
+    r.took(from)
+    r.give(given, from, ((at + 1) * LINKS + free).to_u32(), mut out)
+}
+
+priv fn Relay.knows(r: Relay, from: std.sys.SocketAddr, given: [u8], now: u64) -> bool {
+    reach.is_cookie(r.cookies, reach.Way { at: from }, now, given)
+}
+
+priv fn Relay.cookie(r: Relay, from: std.sys.SocketAddr, now: u64, mut out: std.bytes.Bytes) {
+    out.push_byte(reach.COOKIE)
+    out.push_bytes(reach.cookie(r.cookies, reach.Way { at: from }, now, 0))
+}
+
+priv fn Relay.give(r: Relay, given: [u8], from: std.sys.SocketAddr, link: u32, mut out: std.bytes.Bytes) -> Then {
+    out.push_byte(reach.GIVEN)
+    out.push_bytes(given)
+    out.push_byte(if r.config.carries { 1 } else { 0 })
+    reach.push_address(mut out, from)
+    out.push_u32_le(link)
+    .Answer
+}
+
+priv fn refuse(given: [u8], why: reach.Why, mut out: std.bytes.Bytes) -> Then {
+    out.push_byte(reach.NONE)
+    out.push_bytes(given)
+    out.push_byte(why.code())
+    .Answer
+}
+
+/// One home or, with IPv6, one network of 64 bits.
+priv fn source(from: std.sys.SocketAddr) -> u64 {
+    match from.ip() {
+        .V4(ip) => ip.bits().to_u64()
+        .V6(ip) => ip.hi
+    }
+}
+
+/// Whether an address may have one more room or link, which `took` then counts.
+priv fn Relay.may(mut r: Relay, from: std.sys.SocketAddr, now: u64) -> bool {
+    if r.names.len() >= ROOMS || r.sources.len() >= SOURCES { return false }
+    let s = r.sources.get_cloned(source(from)) ?? Source { held: 0, tries: reach.Bucket.full(TRIES_MOST, now) }
+    let ok = s.held < EACH && s.tries.take(1, TRIES, TRIES_MOST, now)
+    r.sources.insert(source(from), s)
+    ok
+}
+
+priv fn Relay.took(mut r: Relay, from: std.sys.SocketAddr) {
+    let s = r.sources.get_cloned(source(from)) ?? return
+    s.held += 1
+    r.sources.insert(source(from), s)
+}
+
+/// Forgets who has gone, and counts anew what each address holds.
+pub fn Relay.sweep(mut r: Relay, now: u64) {
+    if now < r.sweep_at { return }
+    r.sweep_at = now + SWEEP
+    r.sources.retain { _, s => s.held > 0 || now < s.tries.at + QUIET }
+    for id in r.sources.keys() {
+        let s = r.sources.get_cloned(id) ?? continue
+        s.held = 0
+        r.sources.insert(id, s)
+    }
+    for at in 0..r.rooms.len() {
+        let name = r.rooms[at].name
+        if r.names.get_cloned(name) != .Some(at) { continue }
+        if now >= r.rooms[at].at + QUIET {
+            let _ = r.names.remove(name)
+            r.rooms[at].links = []
+            r.empty.push(at)
+            continue
+        }
+        r.took(r.rooms[at].host)
+        for i in 0..r.rooms[at].links.len() {
+            let l = r.rooms[at].links[i]
+            if now < l.at + QUIET { r.took(l.guest) }
+        }
+    }
+}
+
+pub fn Relay.due(r: Relay) -> u64 { r.sweep_at }
