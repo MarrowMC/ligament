@@ -11,6 +11,8 @@ const CWND_MAX: u64 = 4_194_304
 const LATER: u64 = 3
 /// How long an acknowledgement may wait for a packet to travel with.
 const ACK_WAIT: u64 = 5 * MS
+/// In-order packets received before sending an acknowledgement early, once past initial ramp.
+const ACK_EVERY: u64 = 8
 /// What a timer may be late by, here and there.
 const SLACK: u64 = 8 * MS
 /// Doublings of the wait for an answer. More would leave a bad road few tries before `SILENCE`.

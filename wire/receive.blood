@@ -59,8 +59,9 @@ priv fn Session.accept(mut s: Session, number: u64, frames: [u8], now: u64) -> b
     if number >= top { s.newest_at = now }
     if asks {
         s.owed += 1
-        // One that is out of turn is answered at once, for it says that something is missing.
-        s.owe_at = if s.owed >= 2 || number != top { now } else { now + ACK_WAIT }
+        // Answer at once on a gap, every two during ramp or holes, else every ACK_EVERY or after ACK_WAIT.
+        let every: u64 = if top < 10 || s.seen.spans.len() > 1 { 2 } else { ACK_EVERY }
+        s.owe_at = if s.owed >= every || number != top { now } else { std.num.min(s.owe_at, now + ACK_WAIT) }
     }
     true
 }
