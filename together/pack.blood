@@ -28,18 +28,20 @@ pub struct Layer { pub kind: str, pub blake3: str, pub size: u64 }
 /// Whose game needs a mod. Marrow turns away a player whose `Both` mods are not exactly the host's.
 @derive(Copy, Eq, Show) pub enum Side { Both, Client, Server }
 
-/// One version of a mod. `sum` stands for all of its layers.
+/// One version of a mod. `sum` stands for its source and all else its author put out.
 @derive(Eq, Show) pub struct Mod { pub id: str, pub version: str, pub side: Side, pub sum: [u8; 32] }
 
 /// `side` as the registry writes it, where anything unknown counts as both, and `layers` in its order.
-/// A published version never changes, so everybody who asks gets the same sum.
+/// What an author puts out as a version never changes, so everybody who asks gets the same sum. The
+/// registry adds ready-built `clot-` layers for more systems and newer Marrows later on, all from that
+/// source, so they do not count.
 pub fn Mod.new(id: str, version: str, side: str, layers: Vec<Layer>) -> Mod {
     let h = std.hash.Blake3.derive_key("marrow together 1 mod")
-    for l in layers { h.update(std.bytes.of_str("${l.kind} ${l.blake3} ${l.size}\n")) }
+    for l in layers { if !l.kind.starts_with("clot-") { h.update(std.bytes.of_str("${l.kind} ${l.blake3} ${l.size}\n")) } }
     Mod { id: id.clone(), version: version.clone(), side: match side { "client" => .Client, "server" => .Server, _ => .Both }, sum: h.finish() }
 }
 
-/// The very same files. The registry may still correct a side after a version is out.
+/// The very same source. The registry may still correct a side after a version is out.
 fn Mod.matches(m: Mod, o: Mod) -> bool { m.version == o.version && m.sum == o.sum }
 
 pub struct Pack {

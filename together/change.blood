@@ -10,6 +10,8 @@ pub struct Fact {
     pub left: u64
     /// Marrow can swap this version in while the game runs: it has no blocks, items or entities.
     pub live: bool = false
+    /// What it may do that the version here may not, in words for the player.
+    pub asks: Vec<str> = []
 }
 
 /// What a player has of their own.
@@ -33,6 +35,9 @@ pub struct Change {
     pub back: Vec<str> = []
     /// Would reach outside the game, and the player has not let them yet.
     pub outside: Vec<str> = []
+    /// Already here, and may do more from now on. `asks` says what, for each of them.
+    pub more: Vec<str> = []
+    pub asks: Vec<str> = []
     /// The player's own that are set aside from now on, until they stop following or make a copy.
     pub aside: Vec<str> = []
     /// Not in the registry the way the owner has them.
@@ -62,7 +67,12 @@ pub fn Follow.change(f: Follow, mine: Mine, facts: Vec<Fact>) -> Change {
         let at = (try facts.view_of().binary_search_by({ f => f.mod.id.cmp(m.id) })).ok()
         if at is .Some(i) && facts[i].mod.matches(m) {
             // Marrow swaps in nothing that asks for more than the game was started with.
-            c.moves(loaded(f.have, mine.extras, m.id), m, facts[i].live && !facts[i].reaches_out)
+            let was = loaded(f.have, mine.extras, m.id)
+            if was is .Some(_) && !facts[i].asks.is_empty() {
+                c.more.push(m.id.clone())
+                c.asks.push(std.text.join(facts[i].asks, ", "))
+            }
+            c.moves(was, m, facts[i].live && !facts[i].reaches_out)
             c.left += facts[i].left
             if facts[i].reaches_out && !mine.trusted.contains(m.id) { c.outside.push(m.id.clone()) }
         } else {
@@ -82,7 +92,7 @@ pub fn Follow.change(f: Follow, mine: Mine, facts: Vec<Fact>) -> Change {
         // The player's own takes the place of one the pack gave up.
         match loaded(.None, mine.extras, m.id) { .Some(e) => c.moves(.Some(m), e, false), .None => c.removed.push(m.id.clone()) }
     }
-    if c.needs_backup() || !c.outside.is_empty() { c.restarts = true }
+    if c.needs_backup() || c.outside.len() + c.more.len() > 0 { c.restarts = true }
     c
 }
 
@@ -138,6 +148,10 @@ pub fn Change.line(c: Change, name: str -> str) -> str {
         said.push("moves to Minecraft ${g}")
     }
     for (verb, ids, after) in c.parts() {
+        if after == MORE {
+            for i in 0..ids.len() { said.push("lets ${name(ids[i])} do more: ${c.asks[i]}") }
+            continue
+        }
         // Whatever reaches outside the game is never left to "and 4 more".
         let most = if verb == LETS { MODS } else { 3 }
         if !ids.is_empty() { said.push("${verb}${list(ids, most, name)}${after}") }
@@ -149,10 +163,11 @@ pub fn Change.line(c: Change, name: str -> str) -> str {
 }
 
 const LETS: str = "lets "
+const MORE: str = " do more"
 
 /// Gravest first.
-priv fn Change.parts(c: Change) -> [(str, view Vec<str>, str); 5] {
-    [(LETS, c.outside, " reach outside the game"), ("removes ", c.removed, ""), ("takes ", c.back, " back a version"), ("adds ", c.added, ""), ("updates ", c.updated, "")]
+priv fn Change.parts(c: Change) -> [(str, view Vec<str>, str); 6] {
+    [(LETS, c.outside, " reach outside the game"), (LETS, c.more, MORE), ("removes ", c.removed, ""), ("takes ", c.back, " back a version"), ("adds ", c.added, ""), ("updates ", c.updated, "")]
 }
 
 /// `Ember`, `Ember and JEI`, `Ember, JEI and Vein`, and past `most` of them `Ember, JEI and 4 more`.

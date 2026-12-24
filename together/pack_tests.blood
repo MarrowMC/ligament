@@ -111,3 +111,14 @@ test "a revision names the one before it, and no change makes none" {
     assert q.next(key_of(7u8), q.name, q.game, many(4))? is .None
     assert q.next(key_of(7u8), "Another name", q.game, many(4))? is .Some(_)
 }
+
+test "files the registry builds later do not make it another mod" {
+    let code = Layer { kind: "code", blake3: "aa", size: 1 }
+    let art = Layer { kind: "assets", blake3: "bb", size: 2 }
+    let windows = Layer { kind: "clot-windows-x86_64", blake3: "cc", size: 3 }
+    let linux = Layer { kind: "clot-linux-x86_64", blake3: "dd", size: 4 }
+    let first = Mod.new("jei", "0.0.3", "both", [code.clone(), art.clone()])
+    assert Mod.new("jei", "0.0.3", "both", [code.clone(), art.clone(), windows, linux]).matches(first)
+    assert !Mod.new("jei", "0.0.3", "both", [code.clone()]).matches(first)
+    assert !Mod.new("jei", "0.0.3", "both", [code, Layer { size: 3, ..art }]).matches(first)
+}

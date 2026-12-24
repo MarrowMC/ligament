@@ -164,3 +164,18 @@ test "versions are ordered as the registry's are" {
     assert rank("1.0.0+7", "1.0.0+8-x") is .Equal
     assert rank("", "0") is .Less
 }
+
+test "an update that may do more than before says so, whatever else there is" {
+    let p = pack_of([mod_of("a", "1.0.0"), mod_of("jei", "1.0.0")])?
+    let to = pack_of([mod_of("a", "1.0.0"), mod_of("jei", "1.1.0"), mod_of("new", "1.0.0")])?
+    let facts = facts_of(to)
+    for i in 0..3 { facts[i].live = true }
+    assert !change(p, to, Mine {}, facts).restarts
+    facts[1].asks = ["change the world", "open menus"]
+    // One that was not here says all that it may do on its own page.
+    facts[2].asks = ["read recipes"]
+    let c = change(p, to, Mine {}, facts)
+    assert c.restarts && c.more == ["jei"]
+    assert pressed(c, true, .Open) == .Some("Restart and join: lets JEI do more")
+    assert c.line({ id => named(id) }) == "lets JEI do more: change the world, open menus; adds new; updates JEI"
+}

@@ -11,8 +11,9 @@ the launcher does next. It opens no socket, no file and no clock: bytes and the 
   change.
 - **The game restarts only when it has to.** The launcher says for each mod whether it can be swapped in while the game
   runs. One that cannot, or that nobody knows about, makes the whole change a restart. So does a mod that reaches outside
-  the game, a removed mod, an older version and another Minecraft.
-- **The owner's word is not taken.** A pack holds the id, version, side and one hash of each mod. Names, sizes and
+  the game or asks for more than it did, a removed mod, an older version and another Minecraft.
+- **The owner's word is not taken.** A pack holds the id, version, side and one hash of each mod's source and assets. The
+  ready-built files the registry adds for each system do not count, so friends on Windows and Linux agree. Names, sizes and
   permissions come from the follower's own registry, and a mod that differs there cannot be pressed.
 - **A player's own mods are never lost.** Marrow turns away a player whose mods for both sides differ from the host's, so
   only client mods stay in the game beside the pack. The others are named and set aside, and `to_own` brings them back.
@@ -21,7 +22,7 @@ the launcher does next. It opens no socket, no file and no clock: bytes and the 
 
 ```blood
 // Alex has a world with JEI. The key is 32 random bytes that Alex keeps, the id is 16 more.
-let jei = Mod.new("jei", "1.2.0", "client", [Layer { kind: "clot", blake3: "ab12", size: 9_000 }])
+let jei = Mod.new("jei", "1.2.0", "client", [Layer { kind: "code", blake3: "ab12", size: 9_000 }])
 let h = Host { pack: Pack.new(key, id, "Alex's pack", "26.4.1", [jei.clone()])? }
 let line = Line.new()
 h.turn(.Open)
@@ -78,6 +79,9 @@ throw the `Follow` away, after `to_own` if they want to keep a copy.
 For the owner, `Pack.next` makes the revision, `Follow { seen: next, have: .Some(h.pack) }.change(..)` says what it means,
 and `publish` puts it out once they pressed and the game starts with it or has swapped it in. `take` only marks a
 suggestion: the launcher adds the mod to the owner's pack, with whatever else it needs.
+
+`Fact.asks` is for the launcher to fill in: what the new version may do, by the registry's `caps`, that the one on this
+computer may not. The button and the line then say so.
 
 `Fact.live` is false unless the launcher knows better. Today Marrow swaps mods for `marrow dev` and not for players, so
 until it does, leave it false and every change is a restart.
