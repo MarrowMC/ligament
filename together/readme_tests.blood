@@ -1,11 +1,12 @@
 namespace together
 
 test "the example in the README works" {
-    let (key, id, now): ([u8; 32], [u8; 16], u64) = ([7; 32], [9; 16], 0)
-    // Alex has a world with JEI. The key is 32 random bytes that Alex keeps, the id is 16 more.
+    let (key, sams_key, id, now): ([u8; 32], [u8; 32], [u8; 16], u64) = ([7; 32], [1; 32], [9; 16], 0)
+    // Alex has a world with JEI. The key is 32 random bytes that Alex keeps, the id is 16 more. `sams_key` is the one
+    // that Sam was let in with, which `reach` knows as `Peer.who`.
     let jei = Mod.new("jei", "1.2.0", "client", [Layer { kind: "code", blake3: "ab12", size: 9_000 }])
     let h = Host { pack: Pack.new(key, id, "Alex's pack", "26.4.1", [jei.clone()])? }
-    let line = Line.new()
+    let line = Line.new(sams_key)
     h.turn(.Open)
 
     // Sam opens the invite. Bytes go both ways until nobody has any left.

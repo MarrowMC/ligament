@@ -6,12 +6,17 @@ pub const WISHES: u64 = 64
 /// Names kept with a suggestion.
 const NAMES: u64 = 8
 
+/// A friend, by the key they were let in with. The name is only what they call themselves, and two may
+/// use the same.
+pub struct Friend { pub who: [u8; 32], pub name: str }
+
 /// Mods that friends suggest. The same one from several is one entry, for the latest version named.
 pub struct Suggestion {
     pub id: str
     /// Empty for the newest.
     pub version: str
-    pub by: Vec<str>
+    /// Whoever suggested it first comes first.
+    pub by: Vec<Friend>
     /// The owner took it, and it goes out with the next revision.
     pub taken: bool = false
 }
@@ -50,17 +55,29 @@ pub fn Host.take(mut h: Host, id: str) { for s in mut h.suggestions { if s.id ==
 
 pub fn Host.refuse(mut h: Host, id: str) { h.suggestions.retain { s => s.id != id } }
 
-priv fn Host.wish(mut h: Host, id: str, version: str, by: str) {
+/// One friend starts no more than `ASKS` that the owner has not answered, however often they come back
+/// and whatever they call themselves. What is not in the list is answered with a no.
+priv fn Host.wish(mut h: Host, id: str, version: str, by: Friend) {
     if h.pack.grants(id, version) { return }
     if h.suggestions.find_index({ s => s.id == id }) is .Some(i) {
         if rank(version, h.suggestions[i].version) is .Greater {
             h.suggestions[i].version = version.clone()
             h.suggestions[i].taken = false
         }
-        if h.suggestions[i].by.len() < NAMES && !h.suggestions[i].by.contains(by) { h.suggestions[i].by.push(by.clone()) }
-    } else if h.suggestions.len() < WISHES {
+        if h.suggestions[i].by.find_index({ f => f.who == by.who }) is .Some(k) {
+            h.suggestions[i].by[k].name = by.name.clone()
+        } else if h.suggestions[i].by.len() < NAMES {
+            h.suggestions[i].by.push(by.clone())
+        }
+    } else if h.suggestions.len() < WISHES && h.started(by.who) < ASKS {
         h.suggestions.push(Suggestion { id: id.clone(), version: version.clone(), by: [by.clone()] })
     }
+}
+
+priv fn Host.started(h: Host, who: [u8; 32]) -> u64 {
+    let n: u64 = 0
+    for s in h.suggestions { if s.by[0].who == who { n += 1 } }
+    n
 }
 
 /// How it stands with a wish. One that is neither granted nor waiting was refused.
@@ -72,8 +89,8 @@ priv fn Host.answer(h: Host, w: Wish) -> Answer {
 
 /// The talk with one friend, for as long as they are connected.
 pub struct Line {
-    /// What they call themselves, once they have said it.
-    pub name: str = ""
+    /// Who they are, and what they call themselves once they have said it.
+    pub friend: Friend
     inbox: Inbox = Inbox.new()
     greeted: bool = false
     knows: [u8; 32] = [0; 32]
@@ -83,7 +100,8 @@ pub struct Line {
     wishes: Vec<Wish> = []
 }
 
-pub fn Line.new() -> Line { Line {} }
+/// `who` is the key that whoever connected them found them to have.
+pub fn Line.new(who: [u8; 32]) -> Line { Line { friend: Friend { who, name: "" } } }
 
 /// Whether their game is made of the pack as it is now.
 pub fn Line.is_ready(l: Line, h: Host) -> bool { l.has == h.pack.hash }
@@ -101,7 +119,7 @@ priv fn Line.accept(mut l: Line, mut h: Host, kind: u8, body: [u8]) fails { Refu
     if l.greeted == (kind == HELLO) { fail Refused {} }
     if kind == HELLO {
         if r.u8() != .Some(FORMAT) { fail Refused {} }
-        l.name = take_text(mut r)?
+        l.friend.name = take_text(mut r)?
         fill(mut r, mut l.knows)?
         l.greeted = true
     } else if kind == HAVE {
@@ -109,7 +127,7 @@ priv fn Line.accept(mut l: Line, mut h: Host, kind: u8, body: [u8]) fails { Refu
     } else if kind == ASK {
         let w = Wish { id: take_text(mut r)?, version: take_text(mut r)? }
         if !is_plain(w.id) || (!w.version.is_empty() && !is_plain(w.version)) || l.wishes.len() == ASKS { fail Refused {} }
-        h.wish(w.id, w.version, l.name)
+        h.wish(w.id, w.version, l.friend)
         l.wishes.push(move w)
     } else {
         fail Refused {}
@@ -130,7 +148,8 @@ pub fn Line.send(mut l: Line, h: Host, mut out: std.bytes.Bytes) -> bool {
     }
     for i in 0..l.wishes.len() {
         let now = h.answer(l.wishes[i])
-        if now == l.wishes[i].answer { continue }
+        // A yes that waits again, as for a newer version, is not a no.
+        if now == l.wishes[i].answer || now is .Waiting { continue }
         let body = std.bytes.Bytes.new()
         push_text(mut body, l.wishes[i].id)
         body.push_byte(if now is .Yes { 1u8 } else { 0u8 })

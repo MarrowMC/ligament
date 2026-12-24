@@ -21,10 +21,11 @@ the launcher does next. It opens no socket, no file and no clock: bytes and the 
 ## A friend, from the invite to the world
 
 ```blood
-// Alex has a world with JEI. The key is 32 random bytes that Alex keeps, the id is 16 more.
+// Alex has a world with JEI. The key is 32 random bytes that Alex keeps, the id is 16 more. `sams_key` is the one
+// that Sam was let in with, which `reach` knows as `Peer.who`.
 let jei = Mod.new("jei", "1.2.0", "client", [Layer { kind: "code", blake3: "ab12", size: 9_000 }])
 let h = Host { pack: Pack.new(key, id, "Alex's pack", "26.4.1", [jei.clone()])? }
-let line = Line.new()
+let line = Line.new(sams_key)
 h.turn(.Open)
 
 // Sam opens the invite. Bytes go both ways until nobody has any left.
@@ -93,11 +94,12 @@ until it does, leave it false and every change is a restart.
 | Mods in a pack | 1,023 |
 | A name, id or version | 64 bytes |
 | A pack | 167,036 bytes |
-| Suggestions of one connection without an answer | 8 |
+| Suggestions of one friend without an answer | 8, however often they come back |
 | Suggestions the owner keeps | 64, each with 8 names |
 
-A friend who connects again may suggest eight more, so one friend can fill the owner's list. The names in it are what
-friends call themselves. Who they are is for the invite to settle.
+A suggestion belongs to the key a friend was let in with. The name beside it is only what they call themselves, and two
+may use the same. Whoever lets in every device that has the link lets one person in with many keys, and those together can
+fill the list.
 
 A split cannot be seen by somebody who missed the revisions in between: only the very next one is held to the hash of the
 one before.
