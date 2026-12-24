@@ -1,0 +1,209 @@
+/// A friend's side: whose pack they follow, and what their launcher is to do now.
+namespace together
+
+const SECOND: u64 = 1_000_000_000
+/// A yes to joining holds this long without the world. After that nobody expects a game to open by
+/// itself, and joining takes a click again.
+pub const PATIENCE: u64 = 900 * SECOND
+
+/// What there is to do now. It is worked out afresh each time, so ask after anything happened.
+@derive(Copy, Eq, Show) pub enum Stage {
+    /// Nothing is known of the pack yet.
+    Meeting
+    /// Show the change and its button. Whoever does not press stays where they are, and that is a no.
+    Offer
+    /// The same, to a player in a world that went on without them: its mods changed while it was open,
+    /// and Marrow would not let them in as they are. Whether they can stay is not known, so say so.
+    Behind
+    /// They said yes: fetch the files, whatever the game is doing, and call `ready`.
+    Get
+    /// All is here. The game starts when the world is open.
+    Wait
+    /// Start the game into the world, closing it first if it still runs, and call `joined`.
+    Join
+    /// Swap the new mods into the running game and call `joined`, or `rest` if Marrow refuses.
+    Swap
+    /// In the world.
+    Play
+    /// The owner said two things that do not go together. Ask whether to `settle` or to stay.
+    Split
+}
+
+pub struct Guest {
+    pub name: str
+    /// What there is to keep on disk.
+    pub follow: Option<Follow> = .None
+    pub world: World = .Closed
+    pub wishes: Vec<Wish> = []
+    inside: bool = false
+    /// What they said yes to goes into the running game.
+    swaps: bool = false
+    /// They want to be in the world, and how long that holds without one.
+    until: Option<u64> = .None
+
+    linked: bool = false
+    greeted: bool = false
+    told: [u8; 32] = [0; 32]
+    inbox: Inbox = Inbox.new()
+}
+
+pub fn Guest.new(name: str, move follow: Option<Follow>) -> Guest { Guest { name: name.clone(), follow: move follow } }
+
+pub fn Guest.stage(g: Guest, now: u64) -> Stage {
+    let .Some(f) = g.follow else { return .Meeting }
+    if f.split is .Some(_) { return .Split }
+    if f.agreed { return .Get }
+    if !f.is_current() { return if g.inside && !(f.have is .Some(h) && h.meets(f.seen)) { .Behind } else { .Offer } }
+    if g.inside { return if g.swaps { .Swap } else { .Play } }
+    if now >= (g.until ?? 0) { .Offer } else if g.world is .Open { .Join } else { .Wait }
+}
+
+// What the player and their launcher do.
+
+/// The one click. It says yes to that change and nothing else, and to joining if there is a world.
+/// False if the change is no longer the newest, and then the new one is to be shown.
+pub fn Guest.press(mut g: Guest, c: Change, now: u64) -> bool {
+    let .Some(f) = g.follow.take() else { return false }
+    let fits = f.split is .None && c.hash == f.seen.hash && c.is_possible()
+    if fits {
+        f.agreed = !f.is_current()
+        if f.agreed { g.swaps = g.inside && !c.restarts }
+        g.until = if g.world is .Closed { .None } else { .Some(now + PATIENCE) }
+    }
+    g.follow = .Some(move f)
+    fits
+}
+
+/// The files of the pack with this hash are all here. If the owner has put out another since, this
+/// one is passed over: the change that is offered then counts from what the game is still made of.
+pub fn Guest.ready(mut g: Guest, hash: [u8; 32], now: u64) {
+    let .Some(f) = g.follow.take() else { return }
+    if f.agreed && f.seen.hash == hash {
+        f.have = .Some(f.seen.clone())
+        f.agreed = false
+        g.inside = g.inside && g.swaps
+        if g.until is .Some(_) { g.until = .Some(now + PATIENCE) }
+    }
+    g.follow = .Some(move f)
+}
+
+/// The game is in the world, and made of the pack they said yes to.
+pub fn Guest.joined(mut g: Guest) {
+    g.inside = true
+    g.swaps = false
+}
+
+/// The player closed the game or called it off, or it could not be done. Nothing starts by itself now.
+pub fn Guest.rest(mut g: Guest) {
+    g.inside = false
+    g.until = .None
+    let .Some(f) = g.follow.take() else { return }
+    f.agreed = false
+    g.follow = .Some(move f)
+}
+
+/// They go on with what the owner has now. Its change is still to be offered.
+pub fn Guest.settle(mut g: Guest) {
+    let .Some(f) = g.follow.take() else { return }
+    f.settle()
+    g.follow = .Some(move f)
+}
+
+/// Suggests a mod, or a version of one. False if it was already, or too many wait for an answer.
+pub fn Guest.suggest(mut g: Guest, id: str, version: str) -> bool {
+    g.wishes.retain { w => !(w.answer is .No) || w.id != id }
+    let waiting = [w.id.clone() for w in g.wishes if !(w.answer is .No)]
+    if waiting.contains(id) || waiting.len() >= ASKS || !is_plain(id) || (!version.is_empty() && !is_plain(version)) { return false }
+    g.wishes.push(Wish { id: id.clone(), version: version.clone() })
+    true
+}
+
+// The talk with the owner.
+
+/// A new stream to the owner is open.
+pub fn Guest.meet(mut g: Guest) {
+    g.linked = true
+    g.greeted = false
+    g.told = [0; 32]
+    g.inbox = Inbox.new()
+    g.wishes.retain { w => !(w.answer is .No) }
+    for w in mut g.wishes { w.told = false }
+    // The owner may have come back to what was seen before the split, and says so if they have not.
+    let .Some(f) = g.follow.take() else { return }
+    f.split = .None
+    g.follow = .Some(move f)
+}
+
+/// The stream is gone. If they were in the world they still want to be, for a while.
+pub fn Guest.lost(mut g: Guest, now: u64) {
+    g.turn(.Coming, now)
+    g.world = .Closed
+    g.linked = false
+}
+
+priv fn Guest.turn(mut g: Guest, world: World, now: u64) {
+    g.world = world
+    if world is .Open { return }
+    g.inside = false
+    if world is .Closed { g.until = .None } else if g.until is .Some(_) { g.until = .Some(now + PATIENCE) }
+}
+
+/// Takes in what the owner sent, in any pieces. False if it makes no sense or is not their pack, and
+/// then the stream is to be closed.
+pub fn Guest.receive(mut g: Guest, bytes: [u8], now: u64) -> bool {
+    g.inbox.bytes.push_bytes(bytes)
+    (try { while g.inbox.message()? is .Some(m) { g.accept(m.0, m.1, now)? } }).is_ok()
+}
+
+priv fn Guest.accept(mut g: Guest, kind: u8, body: [u8], now: u64) fails { Refused } {
+    let r = std.bytes.Reader.new(body)
+    if kind == PACK {
+        let p = Pack.read(body)?
+        g.wishes.retain { w => !p.grants(w.id, w.version) }
+        let f = g.follow.take() ?? Follow { seen: p.clone() }
+        let theirs = f.hear(move p)
+        g.follow = .Some(move f)
+        if !theirs { fail Refused {} }
+        return
+    }
+    if kind == WORLD {
+        g.turn(match r.u8() { .Some(0) => World.Closed, .Some(1) => .Coming, .Some(2) => .Open, _ => fail Refused {} }, now)
+    } else if kind == ANSWER {
+        let id = take_text(mut r)?
+        let yes = r.bool() ?? fail Refused {}
+        for w in mut g.wishes { if w.id == id { w.answer = if yes { .Yes } else { .No } } }
+    } else {
+        fail Refused {}
+    }
+    if !r.is_empty() { fail Refused {} }
+}
+
+/// Adds the next message for the owner to `out`, or says there is none. Ask again after anything
+/// arrived or changed.
+pub fn Guest.send(mut g: Guest, mut out: std.bytes.Bytes) -> bool {
+    if !g.linked { return false }
+    let none: [u8; 32] = [0; 32]
+    let body = std.bytes.Bytes.new()
+    if !g.greeted {
+        body.push_byte(FORMAT)
+        push_text(mut body, g.name)
+        body.push_bytes(match g.follow { .Some(f) => f.seen.hash, .None => none })
+        say(mut out, HELLO, body)
+        g.greeted = true
+        return true
+    }
+    if g.follow is .Some(f) && f.have is .Some(p) && p.hash != g.told {
+        say(mut out, HAVE, p.hash)
+        g.told = p.hash
+        return true
+    }
+    for w in mut g.wishes {
+        if w.told { continue }
+        push_text(mut body, w.id)
+        push_text(mut body, w.version)
+        say(mut out, ASK, body)
+        w.told = true
+        return true
+    }
+    false
+}

@@ -1,0 +1,210 @@
+/// What a new pack means for one player: a value to show, with one thing to press.
+namespace together
+
+/// What this computer found out itself about a mod of the pack: from the registry, and from its disk.
+pub struct Fact {
+    pub mod: Mod
+    /// It can reach files, the network or other programs.
+    pub reaches_out: bool
+    /// Bytes to download. A file that two mods share counts for one of them.
+    pub left: u64
+    /// Marrow can swap this version in while the game runs: it has no blocks, items or entities.
+    pub live: bool = false
+}
+
+/// What a player has of their own.
+pub struct Mine {
+    /// Mods they put on top of the pack. Those that are not `Client` are set aside while they follow.
+    pub extras: Vec<Mod> = []
+    /// The mods they let reach outside the game.
+    pub trusted: Vec<str> = []
+}
+
+/// Mods go by id. Every list is whole, whatever the words make of it.
+pub struct Change {
+    /// The pack it leads to. A press answers this one and no other.
+    pub hash: [u8; 32]
+    /// Another Minecraft.
+    pub game: Option<str> = .None
+    pub added: Vec<str> = []
+    pub updated: Vec<str> = []
+    pub removed: Vec<str> = []
+    /// Gone back to an older version.
+    pub back: Vec<str> = []
+    /// Would reach outside the game, and the player has not let them yet.
+    pub outside: Vec<str> = []
+    /// The player's own that are set aside from now on, until they stop following or make a copy.
+    pub aside: Vec<str> = []
+    /// Not in the registry the way the owner has them.
+    pub lost: Vec<str> = []
+    /// The other Minecraft is an older one, which does not open the worlds there are.
+    pub too_old: bool = false
+    /// The game has to start again for it. One mod that cannot be swapped in while it runs is enough.
+    pub restarts: bool = false
+    /// Bytes to download.
+    pub left: u64 = 0
+}
+
+/// Whether it can be offered at all.
+pub fn Change.is_possible(c: Change) -> bool { c.lost.is_empty() && !c.too_old }
+
+/// Something in a world may be lost, and Marrow only warns, so worlds are copied before the game
+/// starts with it.
+pub fn Change.needs_backup(c: Change) -> bool { c.game is .Some(_) || c.removed.len() + c.back.len() > 0 }
+
+/// Everything that is different between the game as it is here and as it will be with the newest pack,
+/// however many revisions lie between. `facts` are about the newest, by id. An owner asks the same way
+/// before they put a revision out.
+pub fn Follow.change(f: Follow, mine: Mine, facts: Vec<Fact>) -> Change {
+    let to: view Pack = f.seen
+    let c = Change { hash: to.hash, restarts: f.have is .None }
+    for m in to.mods {
+        let at = (try facts.view_of().binary_search_by({ f => f.mod.id.cmp(m.id) })).ok()
+        if at is .Some(i) && facts[i].mod.matches(m) {
+            // Marrow swaps in nothing that asks for more than the game was started with.
+            c.moves(loaded(f.have, mine.extras, m.id), m, facts[i].live && !facts[i].reaches_out)
+            c.left += facts[i].left
+            if facts[i].reaches_out && !mine.trusted.contains(m.id) { c.outside.push(m.id.clone()) }
+        } else {
+            c.lost.push(m.id.clone())
+        }
+    }
+    for e in mine.extras {
+        if stays_out(e, to) && !(f.have is .Some(p) && stays_out(e, p)) { c.aside.push(e.id.clone()) }
+    }
+    let .Some(p) = f.have else { return c }
+    if p.game != to.game {
+        c.game = .Some(to.game.clone())
+        c.too_old = rank(to.game, p.game) is .Less
+    }
+    for m in p.mods {
+        if to.find(m.id) is .Some(_) { continue }
+        // The player's own takes the place of one the pack gave up.
+        match loaded(.None, mine.extras, m.id) { .Some(e) => c.moves(.Some(m), e, false), .None => c.removed.push(m.id.clone()) }
+    }
+    if c.needs_backup() || !c.outside.is_empty() { c.restarts = true }
+    c
+}
+
+priv fn Change.moves(mut c: Change, was: Option<view Mod>, m: Mod, live: bool) {
+    if was is .Some(w) && w.matches(m) { return }
+    if !live { c.restarts = true }
+    let .Some(w) = was else { return c.added.push(m.id.clone()) }
+    if rank(w.version, m.version) is .Greater { c.back.push(m.id.clone()) } else { c.updated.push(m.id.clone()) }
+}
+
+priv fn loaded(p: Option<Pack>, extras: Vec<Mod>, id: str) -> Option<view Mod> {
+    if p is .Some(pack) && pack.find(id) is .Some(i) { return .Some(pack.mods[i]) }
+    if extras.find_index({ e => e.side is .Client && e.id == id }) is .Some(i) { return .Some(extras[i]) }
+    .None
+}
+
+/// Whether one of the player's own cannot be in the game beside `p`.
+priv fn stays_out(e: Mod, p: Pack) -> bool { if p.find(e.id) is .Some(i) { !p.mods[i].matches(e) } else { !(e.side is .Client) } }
+
+/// The words on the button, or nothing while there is nothing to press. `running` says the game is
+/// open, and `name` turns an id into what players call it.
+pub fn Guest.button(g: Guest, c: Change, running: bool, name: str -> str) -> Option<str> {
+    let news = c.restarts || c.added.len() + c.updated.len() > 0
+    if !c.is_possible() || (!news && g.world is .Closed) { return .None }
+    if g.inside && !c.restarts {
+        // The game goes on, and all there can be is mods that come into it.
+        if !news { return .Some("Play on") }
+        let (verb, ids): (str, view Vec<str>) = if c.added.is_empty() { ("Update", c.updated) } else { ("Add", c.added) }
+        return .Some("${verb} ${list(ids, 2, { id => short(name(id)) })}")
+    }
+    let out = if g.world is .Closed { "Get ready" } else if running { "Restart and join" } else { "Join" }
+    // One thing fits, so it is the one that most needs a yes. The line has the rest.
+    for (verb, ids, after) in c.parts() {
+        if !ids.is_empty() { return .Some("${out}: ${verb}${list(ids, 2, { id => short(name(id)) })}${after}") }
+    }
+    if c.game is .Some(to) { out.push(": moves to Minecraft ${to}") }
+    .Some(out)
+}
+
+/// What becomes of a player in the world who does not press, for beside the button.
+pub fn Guest.without(g: Guest, now: u64) -> Option<str> {
+    let stage = g.stage(now)
+    if stage is .Behind { return .Some("the world has this already: you may drop out of it, and can only come back with this") }
+    if stage is .Offer && g.inside { .Some("you can play on without this") } else { .None }
+}
+
+/// Everything about it in one line, for under the button.
+pub fn Change.line(c: Change, name: str -> str) -> str {
+    if !c.lost.is_empty() { return "the registry does not have ${list(c.lost, 3, name)} as this pack does" }
+    let said: Vec<str> = []
+    if c.game is .Some(g) {
+        if c.too_old { return "goes back to Minecraft ${g}, which cannot open the worlds you have" }
+        said.push("moves to Minecraft ${g}")
+    }
+    for (verb, ids, after) in c.parts() {
+        // Whatever reaches outside the game is never left to "and 4 more".
+        let most = if verb == LETS { MODS } else { 3 }
+        if !ids.is_empty() { said.push("${verb}${list(ids, most, name)}${after}") }
+    }
+    if !c.aside.is_empty() { said.push("sets aside your own ${list(c.aside, MODS, name)} while you follow this pack") }
+    if c.left > 0 { said.push("downloads ${size(c.left)}") }
+    if c.needs_backup() { said.push("backs up your worlds first") }
+    std.text.join(said, "; ")
+}
+
+const LETS: str = "lets "
+
+/// Gravest first.
+priv fn Change.parts(c: Change) -> [(str, view Vec<str>, str); 5] {
+    [(LETS, c.outside, " reach outside the game"), ("removes ", c.removed, ""), ("takes ", c.back, " back a version"), ("adds ", c.added, ""), ("updates ", c.updated, "")]
+}
+
+/// `Ember`, `Ember and JEI`, `Ember, JEI and Vein`, and past `most` of them `Ember, JEI and 4 more`.
+priv fn list(ids: Vec<str>, most: u64, name: str -> str) -> str {
+    let n = ids.len()
+    let named = if n <= most { n } else { most - 1 }
+    let out = ""
+    for i in 0..named {
+        if i > 0 { out.push(if i + 1 == n { " and " } else { ", " }) }
+        out.push(name(ids[i]))
+    }
+    if named < n { out.push(" and ${n - named} more") }
+    out
+}
+
+/// A name that fits on a button.
+priv fn short(name: str) -> str {
+    if name.len() <= 32 { name.clone() } else { "${name[0..name.floor_char_boundary(29)].trim()}…" }
+}
+
+priv fn size(bytes: u64) -> str {
+    let mb = (bytes + 524_288) / 1_048_576
+    if mb < 1_024 { "${std.num.max(mb, 1)} MB" } else { "${mb / 1_024}.${mb % 1_024 * 10 / 1_024} GB" }
+}
+
+/// Which of two versions is the later one, the way semantic versioning orders them.
+fn rank(a: str, b: str) -> Ordering {
+    let (x, early) = halves(a)
+    let (y, late) = halves(b)
+    let core = rank_parts(x, y)
+    if !(core is .Equal) { return core }
+    // `1.0.0-beta` comes before `1.0.0`.
+    if early.is_empty() || late.is_empty() { return early.is_empty().cmp(late.is_empty()) }
+    rank_parts(early, late)
+}
+
+/// `1.0.0-beta+7` as `1.0.0` and `beta`. What follows a plus says nothing about order.
+priv fn halves(version: str) -> (str, str) {
+    let end = version.find("+") ?? version.len()
+    let dash = std.num.min(version.find("-") ?? end, end)
+    (version[0..dash].clone(), version[std.num.min(dash + 1, end)..end].clone())
+}
+
+priv fn rank_parts(a: str, b: str) -> Ordering {
+    let (x, y) = (a.split("."), b.split("."))
+    for i in 0..std.num.min(x.len(), y.len()) {
+        if x[i] == y[i] { continue }
+        // Of two numbers the longer is the larger, however long they are.
+        if is_number(x[i]) && is_number(y[i]) && x[i].len() != y[i].len() { return x[i].len().cmp(y[i].len()) }
+        return x[i].cmp(y[i])
+    }
+    x.len().cmp(y.len())
+}
+
+priv fn is_number(text: str) -> bool { std.bytes.of_str(text).all({ b => std.text.is_ascii_digit(b) }) }

@@ -1,0 +1,56 @@
+/// Following somebody's pack: what they last said, and what the game here is made of. Its fields are
+/// everything there is to keep on disk.
+namespace together
+
+pub struct Follow {
+    /// The newest pack its owner put out. The first one heard is what pins the owner and the pack.
+    pub seen: Pack
+    /// The pack the game here is made of. It only ever changes to one the player said yes to.
+    pub have: Option<Pack> = .None
+    /// They said yes to `seen`, and its files are not all here yet.
+    pub agreed: bool = false
+    /// The owner said something that does not follow from `seen`: another pack with its number, one
+    /// after it that does not name it, or an older one. Nothing changes until a person decides.
+    pub split: Option<Pack> = .None
+}
+
+/// Takes in a pack from the owner. False if it is not this pack or not theirs.
+pub fn Follow.hear(mut f: Follow, move p: Pack) -> bool {
+    if p.owner != f.seen.owner || p.id != f.seen.id { return false }
+    // Whoever was away sees only the last of several, so only the very next one can be held to `before`.
+    let next = p.revision > f.seen.revision && (p.revision - 1 > f.seen.revision || p.before == f.seen.hash)
+    if p.hash == f.seen.hash { f.split = .None } else if next && f.split is .None { f.turn_to(move p) } else { f.split = .Some(move p) }
+    true
+}
+
+/// The player chose to go on with what the owner has now. That is no yes to its mods yet.
+pub fn Follow.settle(mut f: Follow) { if f.split.take() is .Some(p) { f.turn_to(p) } }
+
+priv fn Follow.turn_to(mut f: Follow, move p: Pack) {
+    // A new name, or a mod put back before anybody noticed, is nothing to ask about.
+    if f.have is .Some(h) && h.plays_like(p) { f.have = .Some(p.clone()) }
+    f.agreed = false
+    f.seen = move p
+}
+
+/// Whether the game here is made of the newest pack.
+pub fn Follow.is_current(f: Follow) -> bool { if f.have is .Some(h) { h.hash == f.seen.hash } else { false } }
+
+/// What the game starts with to join: the owner's mods, and those of the player's own that may come.
+/// The rest of `extras` is set aside and not gone, so the launcher keeps the list as it is.
+pub fn Follow.mods(f: Follow, extras: Vec<Mod>) -> Vec<Mod> {
+    let .Some(p) = f.have else { return [] }
+    let out = p.mods.clone()
+    for e in extras { if e.side is .Client && p.find(e.id) is .None { out.push(e.clone()) } }
+    out
+}
+
+/// The pack as a new one of the player's, which nobody else changes, with all of their own mods back
+/// in it. After that the `Follow` can be thrown away, which is all there is to leaving. There is
+/// nothing to take along before a first yes.
+pub fn Follow.to_own(f: Follow, key: [u8; 32], id: [u8; 16], extras: Vec<Mod>) -> Option<Pack> fails { Refused } {
+    let .Some(p) = f.have else { return .None }
+    let mods = extras.clone()
+    for m in p.mods { if !extras.any({ e => e.id == m.id }) { mods.push(m.clone()) } }
+    .Some(Pack.new(key, id, p.name, p.game, mods)?)
+}
