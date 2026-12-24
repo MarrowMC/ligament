@@ -1,0 +1,175 @@
+/// What everyone on the road agrees on: addresses, kinds of packets, cookies and limits.
+///
+/// Between a person and the relay, small end first except in addresses, which are as the network has them:
+///
+///     16 hold    host's key 32 | cookie 16 | proof 16            a host keeps its room
+///     17 ask     room 16 | cookie 16                             a guest wants a link to it
+///     18 cookie  cookie 16 | relay's key 32, to a host only      say that again with this
+///     19 given   cookie 16 | carries 1 | your address 18 | link 4    you have it; a host's link is 0
+///     20 none    cookie 16 | why 1                               you do not
+///     21 carry   link 4 | any datagram                           for whoever is at the other end
+///     22 lost    link 4                                          no such link, or not from there
+///
+/// Until a cookie comes back from an address, it never gets more bytes than it sent.
+namespace reach
+
+pub const MS: u64 = 1_000_000
+pub const SECOND: u64 = 1_000 * MS
+
+pub const HOLD: u8 = 16u8
+pub const ASK: u8 = 17u8
+pub const COOKIE: u8 = 18u8
+pub const GIVEN: u8 = 19u8
+pub const NONE: u8 = 20u8
+pub const CARRY: u8 = 21u8
+pub const LOST: u8 = 22u8
+
+pub const HOLD_LEN: u64 = 65
+pub const ASK_LEN: u64 = 33
+pub const GIVEN_LEN: u64 = 40
+/// What the relay adds to a packet it carries.
+pub const CARRY_OVER: u64 = 5
+/// The largest datagram anyone here sends.
+pub const LARGEST: u64 = wire.DATAGRAM + CARRY_OVER
+pub const ADDRESS: u64 = 18
+
+/// A cookie is good for this long at least, and twice as long at most.
+const COOKIE_LIFE: u64 = 120 * SECOND
+
+/// A datagram's way to someone: straight to an address, or over a link of the relay that is there.
+@derive(Copy, Eq) pub struct Way { pub at: std.sys.SocketAddr, pub link: u32 = 0 }
+
+/// Starts a datagram for this way.
+pub fn Way.open(w: Way, mut out: std.bytes.Bytes) {
+    if w.link == 0 { return }
+    out.push_byte(CARRY)
+    out.push_u32_le(w.link)
+}
+
+/// An IPv4 address counts as the IPv6 one that stands for it.
+priv fn halves(a: std.sys.SocketAddr) -> (u64, u64) {
+    match a.ip() {
+        .V4(ip) => (0, 0xffff_0000_0000u64 | ip.bits().to_u64())
+        .V6(ip) => (ip.hi, ip.lo)
+    }
+}
+
+pub fn push_address(mut out: std.bytes.Bytes, a: std.sys.SocketAddr) {
+    let (hi, lo) = halves(a)
+    out.push_u64_be(hi)
+    out.push_u64_be(lo)
+    out.push_u16_be(a.port())
+}
+
+pub fn load_address(from: [u8], at: u64) -> std.sys.SocketAddr {
+    let (hi, lo) = (std.bytes.load_u64_be(from, at), std.bytes.load_u64_be(from, at + 8))
+    let port = std.bytes.load_u16_be(from, at + 16)
+    if hi == 0 && lo >> 32 == 0xffff { return std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(lo.to_u32()), port) }
+    std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi, lo }, port)
+}
+
+pub fn load_16(from: [u8], at: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    let _ = std.slice.copy_bytes(mut out, from[at..at + 16])
+    out
+}
+
+pub fn load_32(from: [u8], at: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut out, from[at..at + 32])
+    out
+}
+
+/// BLAKE2s under a key. A key of 32 bytes is never refused.
+pub fn derive(key: [u8; 32], data: [u8]) -> [u8; 32] { std.crypto.blake2s_256_keyed(key, data) ?? [0; 32] }
+
+pub fn mac(key: [u8; 32], data: [u8]) -> [u8; 16] { load_16(derive(key, data), 0) }
+
+/// Proves that whoever sends it back can hear at `w`. Nothing is kept for it, and `age` 1 is the one before.
+pub fn cookie(secret: [u8; 32], w: Way, now: u64, age: u64) -> [u8; 16] {
+    let what: [u8; 32] = [0; 32]
+    let (hi, lo) = halves(w.at)
+    std.bytes.store_u64_le_slice(mut what, 0, hi)
+    std.bytes.store_u64_le_slice(mut what, 8, lo)
+    std.bytes.store_u64_le_slice(mut what, 16, w.at.port().to_u64() | (w.link.to_u64() << 16))
+    std.bytes.store_u64_le_slice(mut what, 24, now / COOKIE_LIFE + 1 - age)
+    mac(secret, what)
+}
+
+pub fn is_cookie(secret: [u8; 32], w: Way, now: u64, given: [u8]) -> bool {
+    std.crypto.ct_eq(cookie(secret, w, now, 0), given) || std.crypto.ct_eq(cookie(secret, w, now, 1), given)
+}
+
+/// The room of a host. A hash, so that who asks for one does not say whose key they know.
+pub fn room_of(host: [u8; 32]) -> [u8; 16] { mac(host, b"ligament room") }
+
+/// What a host and the relay share, and nobody who only knows the host's public key.
+pub fn room_key(mine: [u8; 32], theirs: [u8; 32]) -> Option<[u8; 32]> {
+    let shared = std.crypto.x25519_shared(mine, theirs) ?? return .None
+    defer std.mem.volatile_zero(mut shared)
+    .Some(derive(shared, b"ligament hold"))
+}
+
+/// So much at once and so much a second, of bytes or of anything else.
+@derive(Copy) pub struct Bucket { left: u64, at: u64 }
+
+pub fn Bucket.full(most: u64, now: u64) -> Bucket { Bucket { left: most, at: now } }
+
+/// Takes `n` if that much is there.
+pub fn Bucket.take(mut b: Bucket, n: u64, rate: u64, most: u64, now: u64) -> bool {
+    // An hour fills any bucket, and more would overflow the sum.
+    let more = std.num.min(now - b.at, 3_600 * SECOND) / 1_000 * rate / MS
+    if more > 0 {
+        b.left = std.num.min(b.left + more, most)
+        b.at = now
+    }
+    if b.left < n { return false }
+    b.left -= n
+    true
+}
+
+/// Random bytes out of 32 that were. What was rolled cannot be found again from what is left. The seed
+/// is in a list because a list is never copied unseen, and two of the same would roll the same.
+pub struct Dice { priv seed: Vec<u8> }
+
+pub fn Dice.new(seed: [u8; 32]) -> Dice { Dice { seed: [b for b in seed] } }
+
+pub fn Dice.roll(mut d: Dice) -> [u8; 32] {
+    let seed = load_32(d.seed, 0)
+    let next = derive(seed, b"next")
+    let _ = std.slice.copy_bytes(mut d.seed.slice_mut(0, 32), next)
+    derive(seed, b"roll")
+}
+
+/// Never 0, which stands for nobody.
+pub fn Dice.number(mut d: Dice) -> u32 { std.bytes.load_u32_le(d.roll(), 0) | 1u32 }
+
+/// Why it did not work out, or is over.
+@derive(Copy, Eq, Show) pub enum Why {
+    /// The host is not there now.
+    NotHosting
+    /// The room, or the relay, is full.
+    Full
+    /// The host said no, or shut this device out.
+    Refused
+    /// The invite was used, taken back or is too old.
+    BadInvite
+    /// Nobody answers: not the relay, or not the host behind it.
+    NoAnswer
+    /// The relay may not carry the game, and there is no direct way.
+    NoWay
+    /// Nothing was heard of them for too long.
+    Silent
+    /// They said goodbye.
+    Left
+}
+
+const WHYS: [Why; 4] = [.NotHosting, .Full, .Refused, .BadInvite]
+
+/// The first four are said to the other side.
+pub fn Why.code(w: Why) -> u8 {
+    for i in 0..WHYS.len() { if WHYS[i] == w { return i.to_u8() } }
+    0u8
+}
+
+fn Why.of(code: u8) -> Why { if code.to_u64() < WHYS.len() { WHYS[code.to_u64()] } else { .Refused } }

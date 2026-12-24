@@ -1,0 +1,5 @@
+Package {
+    name: "reach"
+    deps: [Dep { name: "wire" }]
+    caps: [.Net, .Clock, .Random]
+}

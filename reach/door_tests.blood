@@ -1,0 +1,231 @@
+namespace reach
+
+const RELAY: std.sys.SocketAddr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x09090909 }, port: 443u16 }
+
+/// A host and guests on links of a relay that is only pretended. What a guest sends is kept in `sent`.
+priv struct Street { host: Host, guests: Vec<Guest> = [], sent: Vec<std.bytes.Bytes> = [], rng: std.rand.Rng, now: u64 = 5 * SECOND, wall: u64 = 1_000 }
+
+priv fn random(mut rng: std.rand.Rng) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = rng.below(256).to_u8() }
+    out
+}
+
+priv fn seat(mut p: Place, link: u32) {
+    p.seen = .Some(RELAY)
+    p.next = std.u64.MAX
+    p.link = link
+}
+
+priv fn street(seed: u64) -> Street {
+    let rng = std.rand.seeded(seed + 1)
+    let host = Host.new(random(mut rng), random(mut rng), Config { relay: RELAY })
+    seat(mut host.node.place, 0u32)
+    Street { host: move host, rng: move rng }
+}
+
+priv fn Street.dial(mut s: Street, key: [u8; 32], to: Invite, when: u64) -> u64 {
+    let g = Guest.new(key, random(mut s.rng), to, "Ada\n\x1b[2J", when, Config { relay: RELAY }) ?? return 99
+    seat(mut g.node.place, 8u32 + s.guests.len().to_u32())
+    s.guests.push(move g)
+    s.guests.len() - 1
+}
+
+/// Lets everyone say all they have, for some seconds.
+priv fn Street.run(mut s: Street, seconds: u64) {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..seconds * 10 {
+        s.now += 100 * MS
+        for i in 0..s.guests.len() {
+            while s.guests[i].send(mut out, s.now) is .Some(_) {
+                s.sent.push(out.clone())
+                s.host.receive(RELAY, out, s.now, s.wall)
+            }
+        }
+        while s.host.send(mut out, s.now) is .Some(_) {
+            let i = std.bytes.load_u32_le(out, 1).to_u64() - 8
+            if i < s.guests.len() { s.guests[i].receive(RELAY, out, s.now) }
+        }
+    }
+}
+
+priv fn Street.is_in(s: Street, g: u64) -> bool { s.guests[g].node.peers.len() == 1 }
+
+const ADA: [u8; 32] = [7; 32]
+const BOB: [u8; 32] = [8; 32]
+
+test "a new device waits for the owner, and one that was let in is not asked about again" {
+    let s = street(1)
+    let link = s.host.invite(Terms {})
+    let g = s.dial(ADA, link, 1)
+    s.run(20)
+    // Still waiting, and asked about once.
+    assert !s.is_in(g) && s.guests[g].node.over is .None
+    assert s.host.door.knocks.len() == 1 && s.host.node.events.len() == 1
+    // A name cannot steer a terminal.
+    assert s.host.door.knocks[0].name == "Ada[2J"
+    s.host.decide(s.host.door.knocks[0].who, true, s.now)
+    s.run(3)
+    assert s.is_in(g) && s.host.node.peers.len() == 1
+    // The invite was good for one device. It still is for that one, and for nobody else.
+    assert s.host.door.invites.is_empty()
+    let again = s.dial(ADA, link, 2)
+    let other = s.dial(BOB, link, 3)
+    s.run(3)
+    assert s.is_in(again) && s.host.node.peers.len() == 1
+    assert s.guests[other].node.over == .Some(.BadInvite)
+}
+
+test "an owner's no is heard, and a blocked device stays out even with a new link" {
+    let s = street(2)
+    let g = s.dial(ADA, s.host.invite(Terms {}), 1)
+    s.run(1)
+    s.host.decide(s.host.door.knocks[0].who, false, s.now)
+    s.run(3)
+    assert s.guests[g].node.over == .Some(.Refused)
+
+    let open = s.host.invite(Terms { one_use: false, ask_first: false })
+    let g = s.dial(ADA, open, 2)
+    s.run(2)
+    assert s.is_in(g)
+    s.host.block(std.crypto.x25519_public(ADA))
+    s.run(2)
+    assert s.guests[g].node.over == .Some(.Left) && s.host.node.peers.is_empty()
+    let g = s.dial(ADA, open, 3)
+    s.run(3)
+    assert s.guests[g].node.over == .Some(.Refused)
+}
+
+test "an invite that is over, taken back or used while someone waited lets nobody in" {
+    let s = street(3)
+    let old = s.host.invite(Terms { ask_first: false, until: 1_000u32 })
+    let back = s.host.invite(Terms { ask_first: false })
+    s.host.door.revoke(back.secret)
+    let (a, b) = (s.dial(ADA, old, 1), s.dial(BOB, back, 1))
+    s.run(2)
+    assert s.guests[a].node.over == .Some(.BadInvite) && s.guests[b].node.over == .Some(.BadInvite)
+
+    let one = s.host.invite(Terms {})
+    let (a, b) = (s.dial(ADA, one, 2), s.dial(BOB, one, 2))
+    s.run(1)
+    for _ in 0..2 { s.host.decide(s.host.door.knocks[0].who, true, s.now); s.run(3) }
+    assert s.is_in(a) && s.guests[b].node.over == .Some(.BadInvite)
+}
+
+test "a recording of everything a friend sent lets nobody in and changes nothing" {
+    let s = street(4)
+    let g = s.dial(ADA, s.host.invite(Terms { one_use: false, ask_first: false }), 1)
+    s.run(5)
+    assert s.is_in(g)
+    let (all, number, count) = (std.mem.take(mut s.sent), s.host.node.peers[0].number, s.host.node.peers[0].count)
+    for b in all {
+        // Over the same link, over another, and straight from somewhere else.
+        s.host.receive(RELAY, b, s.now, s.wall)
+        let other = b.clone()
+        other.set(1, 99u8)
+        s.host.receive(RELAY, other, s.now, s.wall)
+        s.host.receive(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x06060606 }, port: 6u16 }, b.view_of()[5..], s.now, s.wall)
+    }
+    let out = std.bytes.Bytes.new()
+    while s.host.send(mut out, s.now) is .Some(_) { assert out.byte(1) != 99u8 }
+    assert s.host.node.peers.len() == 1 && s.host.node.peers[0].number == number
+    assert s.host.node.peers[0].paths.len() == 1 && s.host.node.peers[0].count <= count + 1
+
+    // The friend is gone, and the recording comes again: known, but not a new knock.
+    s.guests[g].node.peers[0].session.leave()
+    s.run(1)
+    assert s.host.node.peers.is_empty()
+    for b in all { s.host.receive(RELAY, b, s.now, s.wall) }
+    assert s.host.node.peers.is_empty() && s.host.node.letters.is_empty()
+}
+
+test "nothing that is bent or made up gets an answer, and nothing traps" (seed: u64) {
+    let s = street(seed)
+    let link = s.host.invite(Terms { one_use: false, ask_first: false })
+    let _ = s.dial(ADA, link, 1)
+    let out = std.bytes.Bytes.new()
+    while s.guests[0].send(mut out, s.now) is .Some(_) {}
+    let knock = s.guests[0].dialling.knock.clone()
+    for i in 0..knock.len() {
+        // The last sixteen are the cookie's, and count only when many knock at once.
+        if i >= MAC_AT + 16 { break }
+        let bad = std.bytes.Bytes.new()
+        bad.push_bytes(b"\x15\x08\x00\x00\x00")
+        bad.push_bytes(knock)
+        bad.set(5 + i, bad.byte(5 + i) ^ (1 << s.rng.below(8)).to_u8())
+        s.host.receive(RELAY, bad, s.now, s.wall)
+    }
+    assert s.host.node.letters.is_empty() && s.host.node.peers.is_empty()
+    s.run(2)
+    assert s.is_in(0)
+    // Any bytes at all, from anyone, to both sides.
+    let kinds = b"\x01\x02\x03\x04\x05\x10\x11\x12\x13\x14\x15\x16"
+    for _ in 0..20_000 {
+        let b = std.bytes.Bytes.new()
+        if s.rng.below(2) == 0 { b.push_bytes(b"\x15\x08\x00\x00\x00") }
+        b.push_byte(kinds[s.rng.below(12)])
+        b.push_bytes(b"\x00\x00\x00")
+        b.push_u32_le(if s.rng.below(2) == 0 { s.host.node.peers[0].number } else { s.guests[0].node.peers[0].number })
+        for _ in 0..s.rng.below(120) { b.push_byte(s.rng.below(256).to_u8()) }
+        let from = if s.rng.below(3) == 0 { std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 5 }, port: 1u16 } } else { RELAY }
+        s.host.receive(from, b, s.now, s.wall)
+        s.guests[0].receive(from, b, s.now)
+    }
+    seat(mut s.host.node.place, 0u32)
+    seat(mut s.guests[0].node.place, 8u32)
+    s.run(20)
+    assert s.is_in(0) && s.host.node.peers.len() == 1
+}
+
+test "a friend's broken program can end its session and nothing else" (seed: u64) {
+    let s = street(seed)
+    let link = s.host.invite(Terms { one_use: false, ask_first: false })
+    let (_, b) = (s.dial(ADA, link, 1), s.dial(BOB, link, 1))
+    s.run(2)
+    for n in 0..500 {
+        // Properly sealed, with anything inside and any number.
+        let p = std.bytes.Bytes.new()
+        let count = if n % 9 == 0 { (1 << 62) - 1 } else if n % 7 == 0 { std.u64.MAX } else { 1_000 + n * s.rng.below(90) }
+        p.push_u32_le(PROBE.to_u32())
+        p.push_u32_le(s.host.node.peers[0].number)
+        p.push_u64_le(count)
+        let head = [x for x in p.view_of()]
+        let body = [s.rng.below(256).to_u8() for _ in 0..BODY]
+        body[0] = s.rng.below(3).to_u8()
+        std.crypto.chacha20_poly1305_seal(s.guests[0].node.peers[0].seal_key, nonce_of(count), head, body, mut p)?
+        let from = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x07070000 + n.to_u32() }, port: 1u16 }
+        s.host.receive(from, p, s.now, s.wall)
+        assert s.host.node.peers[0].paths.len() <= WAYS && s.host.node.letters.len() <= LETTERS
+        let _ = s.host.due(s.now)
+    }
+    s.run(5)
+    assert s.is_in(b) && !s.host.node.peers[1].is_direct()
+}
+
+test "many knocks at once cost little, and a friend still gets in by the cookie" {
+    let s = street(6)
+    let link = s.host.invite(Terms { one_use: false, ask_first: false })
+    let out = std.bytes.Bytes.new()
+    // They know the link, or their knocks would not cost more than a hash. They cannot hear the answers.
+    let forged = [std.bytes.Bytes.new() for _ in 0..0]
+    for k in 0..100 {
+        let who: [u8; 32] = [9; 32]
+        who[3] = k.to_u8()
+        let g = s.dial(who, link, 1)
+        while s.guests[g].send(mut out, s.now) is .Some(_) { forged.push(out.clone()) }
+    }
+    s.guests = []
+    for b in forged { b.set(2, 77u8) }
+    let g = s.dial(ADA, link, 1)
+    let asked: u64 = 0
+    for t in 0..30 {
+        for b in forged { s.host.receive(RELAY, b, s.now, s.wall) }
+        // Never more in return than came in, and only so many knocks looked into.
+        for l in s.host.node.letters { if l.bytes.byte(5) == WORD { asked += 1; assert l.bytes.len() < KNOCK_LEN } }
+        s.run(1)
+        if s.is_in(g) { break }
+        let _ = t
+    }
+    assert asked > 0
+    assert s.guests[g].node.over is .None && s.guests[g].dialling.knock.byte(KNOCK_LEN - 1) != 0 || s.is_in(g)
+}

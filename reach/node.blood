@@ -1,0 +1,306 @@
+/// The two sides, without a socket or a clock: a host with its door and up to seven friends, and a
+/// guest on the way to one host. Give them what arrives and the time, send what `send` hands out until
+/// there is nothing more, and come back at `due`.
+namespace reach
+
+/// Minecraft lets eight play in an opened world, its owner included.
+pub const FRIENDS: u64 = 7
+const EVENTS: u64 = 64
+/// Answers waiting to be sent. Each is smaller than what it answers, and too many are not worth sending.
+const LETTERS: u64 = 64
+
+pub enum Event {
+    /// The relay has us: the room is held, or the friend can be reached.
+    Ready
+    /// The relay has not answered for a while. We go on asking.
+    NoRelay
+    /// Someone new asks to come in, and `Host.decide` answers.
+    Knocks { who: [u8; 32], name: str }
+    /// They are here. Packets that carry `number` are theirs.
+    Joined { number: u32, name: str }
+    Moved { name: str, direct: bool }
+    Gone { name: str, why: Why }
+}
+
+/// How this side wants to be reached.
+pub struct Config {
+    pub relay: std.sys.SocketAddr
+    /// Always through the relay, so that no friend learns our address.
+    pub hidden: bool = false
+    /// Where we can be reached at home, without the relay's help.
+    pub near: Vec<std.sys.SocketAddr> = []
+}
+
+priv struct Letter { way: Way, bytes: std.bytes.Bytes }
+
+/// What both sides have.
+pub struct Node {
+    config: Config
+    place: Place
+    pub peers: Vec<Peer> = []
+    pub events: Vec<Event> = []
+    letters: Vec<Letter> = []
+    /// Addresses a friend may try.
+    mine: Vec<std.sys.SocketAddr> = []
+    turn: u64 = 0
+    dice: Dice
+    /// Why a guest is no longer on the way or there. A host goes on.
+    pub over: Option<Why> = .None
+}
+
+priv fn Node.new(move config: Config, key: Option<[u8; 32]>, host: [u8; 32], move dice: Dice) -> Node {
+    Node { place: Place { relay: config.relay, key, host }, config: move config, dice: move dice }
+}
+
+priv fn Node.tell(mut n: Node, move e: Event) { if n.events.len() < EVENTS { n.events.push(move e) } }
+
+priv fn Node.post(mut n: Node, way: Way, body: [u8]) {
+    if n.letters.len() == LETTERS || body.is_empty() { return }
+    let bytes = std.bytes.Bytes.with_capacity(CARRY_OVER + body.len())
+    way.open(mut bytes)
+    bytes.push_bytes(body)
+    n.letters.push(Letter { way, bytes: move bytes })
+}
+
+/// Takes in a datagram. If it belongs to a handshake, says which way it came, and leaves it to the owner.
+priv fn Node.receive(mut n: Node, from: std.sys.SocketAddr, datagram: [u8], now: u64) -> Option<Way> {
+    let relayed = from == n.config.relay
+    if datagram.len() < CARRY_OVER || datagram.len() > LARGEST { return .None }
+    if relayed && datagram[0] >= HOLD && datagram[0] != CARRY {
+        n.seated(datagram, now)
+        return .None
+    }
+    let carried = relayed && datagram[0] == CARRY
+    if !carried && n.config.hidden { return .None }
+    let way = Way { at: from, link: if carried { std.bytes.load_u32_le(datagram, 1) } else { 0 } }
+    let body: [u8] = datagram[if carried { CARRY_OVER } else { 0 }..]
+    if body.len() < WORD_LEN { return .None }
+    if body[0] != wire.KIND && body[0] != PROBE { return if carried { .Some(way) } else { .None } }
+    let number = std.bytes.load_u32_le(body, 4)
+    let near = is_near(n.config.relay)
+    for i in 0..n.peers.len() {
+        if n.peers[i].number != number { continue }
+        let (first, before) = (!n.peers[i].arrived, n.peers[i].on)
+        let out = std.bytes.Bytes.new()
+        let _ = n.peers[i].hear(way, body, n.mine, near, mut out, now)
+        if !out.is_empty() && n.letters.len() < LETTERS { n.letters.push(Letter { way, bytes: move out }) }
+        n.moved(i, before)
+        if first && n.peers[i].arrived { n.arrived(i) }
+        return .None
+    }
+    .None
+}
+
+/// Whether the relay is on this machine. Then this machine's own address is one to try.
+pub fn is_near(relay: std.sys.SocketAddr) -> bool {
+    let .V4(ip) = relay.ip() else { return false }
+    ip.bits() >> 24 == 127
+}
+
+priv fn Node.arrived(mut n: Node, i: u64) {
+    let (who, number) = (n.peers[i].who, n.peers[i].number)
+    n.tell(.Joined { number, name: n.peers[i].name.clone() })
+    // The same device from before, whose program ended without a goodbye.
+    n.peers.retain { p => p.who != who || p.number == number }
+}
+
+priv fn Node.moved(mut n: Node, i: u64, before: u64) {
+    if (n.peers[i].on > 0) == (before > 0) { return }
+    n.tell(.Moved { name: n.peers[i].name.clone(), direct: before == 0 })
+}
+
+/// The relay said something about our place.
+priv fn Node.seated(mut n: Node, msg: [u8], now: u64) {
+    let first = n.place.seen is .None
+    match n.place.hear(msg, now) {
+        .Same => return
+        .No(why) => if n.peers.is_empty() { n.over = .Some(why) }
+        .New => {
+            if first { n.tell(.Ready) }
+            if !n.config.hidden {
+                n.mine = [a for a in n.config.near]
+                n.mine.truncate(HAVE - 1)
+                if n.place.seen is .Some(a) { n.mine.push(a) }
+            }
+            for p in mut n.peers {
+                let way = if n.place.key is .None { Way { at: n.config.relay, link: n.place.link } } else { p.paths[0].way }
+                p.renew(way, now)
+            }
+        }
+    }
+}
+
+/// Puts the next datagram into `out` and says where it goes.
+priv fn Node.send(mut n: Node, mut out: std.bytes.Bytes, now: u64) -> Option<std.sys.SocketAddr> {
+    out.clear()
+    n.part(now)
+    if n.letters.try_pop() is .Some(l) {
+        out.push_bytes(l.bytes)
+        return .Some(l.way.at)
+    }
+    if n.place.next <= now {
+        n.place.write(mut out, now)
+        if n.place.tries == 5 { n.tell(.NoRelay) }
+        return .Some(n.config.relay)
+    }
+    for k in 0..n.peers.len() {
+        let i = (n.turn + k) % n.peers.len()
+        let before = n.peers[i].on
+        let way = n.peers[i].send(n.mine, n.place.carries, mut out, now)
+        n.moved(i, before)
+        if way is .Some(w) {
+            n.turn = i + 1
+            return .Some(w.at)
+        }
+    }
+    .None
+}
+
+/// Lets go of friends it is over with.
+priv fn Node.part(mut n: Node, now: u64) {
+    let i: u64 = 0
+    while i < n.peers.len() {
+        if n.peers[i].over(n.place.carries, now) is .Some(why) {
+            n.over = .Some(why)
+            if n.peers[i].arrived { n.tell(.Gone { name: n.peers[i].name.clone(), why }) }
+            let _ = n.peers.try_remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn Node.due(n: Node, now: u64) -> u64 {
+    if !n.letters.is_empty() { return now }
+    let at = n.place.next
+    for p in n.peers { at = std.num.min(at, p.due(n.place.carries, now)) }
+    std.num.max(at, now)
+}
+
+pub struct Host { pub node: Node, pub door: Door }
+
+/// `key` is the host's private key and `seed` 32 bytes that were never used before, both random.
+pub fn Host.new(key: [u8; 32], seed: [u8; 32], move config: Config) -> Host {
+    let dice = Dice.new(seed)
+    let door = Door.new(key, dice.roll())
+    Host { node: Node.new(move config, .Some(key), std.crypto.x25519_public(key), move dice), door: move door }
+}
+
+pub fn Host.invite(mut h: Host, terms: Terms) -> Invite {
+    let i = Invite { host: h.node.place.host, secret: h.node.dice.roll(), terms }
+    h.door.invite(i.clone())
+    i
+}
+
+/// `wall` is seconds since 1970, for invites that end.
+pub fn Host.receive(mut h: Host, from: std.sys.SocketAddr, datagram: [u8], now: u64, wall: u64) {
+    let way = h.node.receive(from, datagram, now) ?? return
+    let msg: [u8] = datagram[CARRY_OVER..]
+    if msg[0] != KNOCK || msg.len() != KNOCK_LEN { return }
+    let tag = load_16(msg, MAC_AT)
+    for i in 0..h.node.peers.len() {
+        if h.node.peers[i].knock != tag { continue }
+        // The answer was lost. Once anything of theirs arrived, this is a recording.
+        if !h.node.peers[i].arrived { h.node.post(way, h.node.peers[i].answer.clone()) }
+        return
+    }
+    let (out, before) = (std.bytes.Bytes.new(), h.door.knocks.len())
+    let k = h.door.hear(way, msg, now, wall, mut out)
+    h.node.post(way, out)
+    if h.door.knocks.len() > before {
+        let last = h.door.knocks.len() - 1
+        h.node.tell(.Knocks { who: h.door.knocks[last].who, name: h.door.knocks[last].name.clone() })
+    }
+    if move k is .Some(k) { h.admit(move k, now) }
+}
+
+priv fn Host.admit(mut h: Host, move k: Knocker, now: u64) {
+    let who = k.who
+    // Only one that is not here yet goes. One that is stays until the new one has shown it has the keys.
+    h.node.peers.retain { p => p.arrived || p.who != who }
+    let out = std.bytes.Bytes.with_capacity(ANSWER_LEN)
+    let others: u64 = 0
+    for p in h.node.peers { if p.who != who { others += 1 } }
+    if others >= FRIENDS {
+        say_no(.Full, k.number, mut out)
+        return h.node.post(k.way, out)
+    }
+    let number = h.node.dice.number()
+    while h.node.peers.find_index({ p => p.number == number }) is .Some(_) { number = h.node.dice.number() }
+    let keys = k.answer(number, h.node.dice.roll(), mut out) ?? return
+    let p = Peer.new(who, k.name.clone(), move keys, number, k.number, false, k.way, h.node.dice.roll(), now)
+    p.knock = k.mac
+    h.node.post(k.way, out)
+    p.answer = move out
+    h.node.peers.push(move p)
+}
+
+/// The owner's yes or no to someone who knocks.
+pub fn Host.decide(mut h: Host, who: [u8; 32], yes: bool, now: u64) {
+    if move h.door.decide(who, yes) is .Some(k) { h.admit(move k, now) }
+}
+
+/// Shuts a device out, now and later. Another link does not let it back in.
+pub fn Host.block(mut h: Host, who: [u8; 32]) {
+    h.door.block(who)
+    for p in mut h.node.peers { if p.who == who { p.session.leave() } }
+}
+
+pub fn Host.send(mut h: Host, mut out: std.bytes.Bytes, now: u64) -> Option<std.sys.SocketAddr> {
+    h.door.sweep(now)
+    h.node.send(mut out, now)
+}
+
+pub fn Host.due(h: Host, now: u64) -> u64 { h.node.due(now) }
+
+pub struct Guest { pub node: Node, dialling: Dialling }
+
+/// `when` is the wall clock in nanoseconds. It has to be larger each time a device dials the same host.
+pub fn Guest.new(key: [u8; 32], seed: [u8; 32], to: Invite, name: str, when: u64, move config: Config) -> Guest fails { wire.Refused } {
+    let dice = Dice.new(seed)
+    let dialling = Dialling.new(key, to, name, when, mut dice)?
+    Guest { node: Node.new(move config, .None, to.host, move dice), dialling: move dialling }
+}
+
+pub fn Guest.receive(mut g: Guest, from: std.sys.SocketAddr, datagram: [u8], now: u64) {
+    let way = g.node.receive(from, datagram, now) ?? return
+    let msg: [u8] = datagram[CARRY_OVER..]
+    if !g.node.peers.is_empty() || g.node.over is .Some(_) { return }
+    if msg[0] == WORD {
+        match g.dialling.word(msg) {
+            .Nothing => return
+            .Wait => ()
+            .Again => g.dialling.next = now
+            .No(why) => g.node.over = .Some(why)
+        }
+        g.dialling.heard = .Some(now)
+    }
+    if msg[0] != ANSWER { return }
+    let .Some(got) = g.dialling.answer(msg) else { return }
+    let (keys, theirs) = move got
+    g.node.peers.push(Peer.new(g.node.place.host, "", move keys, g.dialling.number, theirs, true, way, g.node.dice.roll(), now))
+    g.node.tell(.Joined { number: g.dialling.number, name: "" })
+}
+
+pub fn Guest.send(mut g: Guest, mut out: std.bytes.Bytes, now: u64) -> Option<std.sys.SocketAddr> {
+    if g.node.over is .Some(_) { return .None }
+    let dials = g.dials()
+    if g.dialling.heard is .None { g.dialling.heard = .Some(now) }
+    if dials && now >= (g.dialling.heard ?? now) + PATIENCE { g.node.over = .Some(.NoAnswer) }
+    if dials && g.node.place.link != 0 && g.dialling.next <= now {
+        g.dialling.next = now + std.num.min(REPEAT_FIRST << std.num.min(g.dialling.tries, 2), REPEAT_MOST)
+        g.dialling.tries += 1
+        g.node.post(Way { at: g.node.config.relay, link: g.node.place.link }, g.dialling.knock)
+    }
+    g.node.send(mut out, now)
+}
+
+/// Whether we are still at the door.
+priv fn Guest.dials(g: Guest) -> bool { g.node.over is .None && g.node.peers.is_empty() }
+
+pub fn Guest.due(g: Guest, now: u64) -> u64 {
+    let at = g.node.due(now)
+    if !g.dials() { return at }
+    let ends = (g.dialling.heard ?? now) + PATIENCE
+    std.num.min(at, if g.node.place.link != 0 { std.num.min(ends, g.dialling.next) } else { ends })
+}
