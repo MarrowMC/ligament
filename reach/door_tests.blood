@@ -3,7 +3,7 @@ namespace reach
 const RELAY: std.sys.SocketAddr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x09090909 }, port: 443u16 }
 
 /// A host and guests on links of a relay that is only pretended. What a guest sends is kept in `sent`.
-priv struct Street { host: Host, guests: Vec<Guest> = [], sent: Vec<std.bytes.Bytes> = [], rng: std.rand.Rng, now: u64 = 5 * SECOND, wall: u64 = 1_000 }
+priv struct Street { host: Host, guests: Vec<Guest> = [], sent: Vec<std.bytes.Bytes> = [], rng: std.rand.Rng, now: u64 = 5_000_000_000, wall: u64 = 1_000 }
 
 priv fn random(mut rng: std.rand.Rng) -> [u8; 32] {
     let out: [u8; 32] = [0; 32]
@@ -49,6 +49,12 @@ priv fn Street.run(mut s: Street, seconds: u64) {
     }
 }
 
+/// The owner's word on whoever knocked first.
+priv fn Street.decide(mut s: Street, yes: bool) {
+    let who = s.host.door.knocks[0].who
+    s.host.decide(who, yes, s.now)
+}
+
 priv fn Street.is_in(s: Street, g: u64) -> bool { s.guests[g].node.peers.len() == 1 }
 
 const ADA: [u8; 32] = [7; 32]
@@ -64,7 +70,7 @@ test "a new device waits for the owner, and one that was let in is not asked abo
     assert s.host.door.knocks.len() == 1 && s.host.node.events.len() == 1
     // A name cannot steer a terminal.
     assert s.host.door.knocks[0].name == "Ada[2J"
-    s.host.decide(s.host.door.knocks[0].who, true, s.now)
+    s.decide(true)
     s.run(3)
     assert s.is_in(g) && s.host.node.peers.len() == 1
     // The invite was good for one device. It still is for that one, and for nobody else.
@@ -80,7 +86,7 @@ test "an owner's no is heard, and a blocked device stays out even with a new lin
     let s = street(2)
     let g = s.dial(ADA, s.host.invite(Terms {}), 1)
     s.run(1)
-    s.host.decide(s.host.door.knocks[0].who, false, s.now)
+    s.decide(false)
     s.run(3)
     assert s.guests[g].node.over == .Some(.Refused)
 
@@ -108,7 +114,7 @@ test "an invite that is over, taken back or used while someone waited lets nobod
     let one = s.host.invite(Terms {})
     let (a, b) = (s.dial(ADA, one, 2), s.dial(BOB, one, 2))
     s.run(1)
-    for _ in 0..2 { s.host.decide(s.host.door.knocks[0].who, true, s.now); s.run(3) }
+    for _ in 0..2 { s.decide(true); s.run(3) }
     assert s.is_in(a) && s.guests[b].node.over == .Some(.BadInvite)
 }
 
@@ -205,27 +211,34 @@ test "a friend's broken program can end its session and nothing else" (seed: u64
 test "many knocks at once cost little, and a friend still gets in by the cookie" {
     let s = street(6)
     let link = s.host.invite(Terms { one_use: false, ask_first: false })
-    let out = std.bytes.Bytes.new()
-    // They know the link, or their knocks would not cost more than a hash. They cannot hear the answers.
-    let forged = [std.bytes.Bytes.new() for _ in 0..0]
+    // The host's key is known to whoever once had a link. The secret of this one is not.
+    let guess = Invite { host: link.host, secret: [5; 32], terms: link.terms }
+    let flood: Vec<std.bytes.Bytes> = []
     for k in 0..100 {
         let who: [u8; 32] = [9; 32]
         who[3] = k.to_u8()
-        let g = s.dial(who, link, 1)
-        while s.guests[g].send(mut out, s.now) is .Some(_) { forged.push(out.clone()) }
+        let d = Dialling.new(who, guess, "", 1, mut s.host.node.dice)?
+        let b = std.bytes.Bytes.new()
+        Way { at: RELAY, link: 77u32 }.open(mut b)
+        b.push_bytes(d.knock)
+        flood.push(move b)
     }
-    s.guests = []
-    for b in forged { b.set(2, 77u8) }
+    let out = std.bytes.Bytes.new()
+    let (answers, cookies): (u64, u64) = (0, 0)
     let g = s.dial(ADA, link, 1)
-    let asked: u64 = 0
-    for t in 0..30 {
-        for b in forged { s.host.receive(RELAY, b, s.now, s.wall) }
-        // Never more in return than came in, and only so many knocks looked into.
-        for l in s.host.node.letters { if l.bytes.byte(5) == WORD { asked += 1; assert l.bytes.len() < KNOCK_LEN } }
+    for _ in 0..40 {
+        for b in flood {
+            s.host.receive(RELAY, b, s.now, s.wall)
+            // Nobody hears this one, as it goes to their link.
+            while s.host.send(mut out, s.now) is .Some(_) {
+                assert out.len() < b.len()
+                answers += 1
+                if out.byte(6) == SAY_COOKIE { cookies += 1 }
+            }
+        }
         s.run(1)
-        if s.is_in(g) { break }
-        let _ = t
     }
-    assert asked > 0
-    assert s.guests[g].node.over is .None && s.guests[g].dialling.knock.byte(KNOCK_LEN - 1) != 0 || s.is_in(g)
+    assert s.is_in(g)
+    // Sixteen a second are looked into, and the others get a cookie for one hash.
+    assert answers == 4_000 && cookies > 4_000 - 41 * 17
 }
