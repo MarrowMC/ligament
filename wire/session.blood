@@ -110,7 +110,7 @@ pub fn Session.read(mut s: Session, id: u16, mut out: std.bytes.Bytes, max: u64)
 /// until this is called.
 pub fn Session.drop(mut s: Session, id: u16) {
     let i = s.find(id) ?? return
-    if s.streams[i].gone { s.remove(i) } else { s.streams[i] = Stream { id, dropped: true, word: DROP } }
+    if s.streams[i].given_up is .ByThem { s.remove(i) } else { s.streams[i] = Stream { id, given_up: GivenUp.ByUs, word: DROP } }
 }
 
 @derive(Copy, Eq, Show) pub enum Flow {
@@ -125,7 +125,7 @@ pub fn Session.drop(mut s: Session, id: u16) {
 pub fn Session.flow(s: Session, id: u16) -> Flow {
     let next = if id & 1 == s.mine & 1 { s.mine } else { s.expected }
     let i = s.find(id) ?? return if id < next { .Ended } else { .Gone }
-    if s.streams[i].gone || s.streams[i].dropped { .Gone } else if s.streams[i].ended() { .Ended } else { .More }
+    if !(s.streams[i].given_up is .No) { .Gone } else if s.streams[i].ended() { .Ended } else { .More }
 }
 
 /// Bytes that `write` would take now.
@@ -137,7 +137,7 @@ pub fn Session.ready(s: Session, id: u16) -> u64 { if s.find(id) is .Some(i) { s
 /// The streams open now. Those the other side opened have the other side's parity.
 pub fn Session.open_streams(s: Session, mut out: Vec<u16>) {
     out.clear()
-    for t in s.streams { if !t.dropped { out.push(t.id) } }
+    for t in s.streams { if !(t.given_up is .ByUs) { out.push(t.id) } }
 }
 
 /// Says goodbye with the next packet. What was not sent before that never is.

@@ -36,6 +36,7 @@ pub fn Runs.add(mut r: Runs, from: u64, to: u64) {
 
 /// Takes `from..to` out again.
 pub fn Runs.cut(mut r: Runs, from: u64, to: u64) {
+    if from >= to { return }
     let at = r.at(from + 1)
     let end = at
     while end < r.spans.len() && r.spans[end].from < to { end += 1 }

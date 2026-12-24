@@ -104,7 +104,7 @@ priv fn Session.on_word(mut s: Session, mut r: Reader, frames: [u8], word: u8) {
     let limit = if word == GRANT { take(mut r, frames, 8) } else { 0 }
     let i = s.about(mut r, id) ?? return
     s.streams[i].limit = std.num.max(s.streams[i].limit, limit)
-    if word == DROP { if s.streams[i].dropped { s.remove(i) } else { s.streams[i].gone = true } }
+    if word == DROP { if s.streams[i].given_up is .ByUs { s.remove(i) } else { s.streams[i].given_up = .ByThem } }
 }
 
 priv fn Session.on_ack(mut s: Session, mut r: Reader, frames: [u8], now: u64) {
@@ -135,7 +135,6 @@ priv fn Session.arrived(mut s: Session, number: u64) {
     if !p.live { return }
     s.flight[i].live = false
     s.pace.arrived(p)
-    s.probes = 0
     if p.to > p.from && s.find(p.stream) is .Some(k) {
         s.streams[k].heard(p.from, p.to)
         if s.streams[k].over() { s.remove(k) }

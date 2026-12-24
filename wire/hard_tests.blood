@@ -248,6 +248,7 @@ test "once the handshake is done no second answer is taken" {
     let k = Knock.read(host, b"", one, mut none)?
     let _ = k.answer(psk, [7; 32], b"", mut two)?
     let _ = d.finish(psk, two, mut none)?
+    assert (try d.finish(psk, two, mut none)).is_err()
     // Whoever knows the invite and saw the packets knows all that a wiped `Dial` holds.
     let zero: [u8; 32] = [0; 32]
     let public = std.crypto.x25519_public(zero)
@@ -303,4 +304,79 @@ test "a session is small, and small again once a busy stretch is over" {
     dbg((std.mem.size_of<Session>(), std.mem.size_of<Stream>(), std.mem.size_of<Sent>()))
     assert w.a.streams.len() == 1 && w.b.streams.len() == 1
     assert weight(w.a) < 8_192 && weight(w.b) < 8_192
+}
+test "a packet recorded long ago is not taken again once its number was forgotten" {
+    let w = world(1, Weather {})
+    let first = sealed(w.b, 7u32, 0, [PING])
+    assert w.a.receive(first, w.now)
+    // Every second number is missing, so each packet is a run of its own.
+    for n in 1..200 { assert w.a.receive(sealed(w.b, 7u32, n * 2, [PING]), w.now) }
+    assert w.a.seen.spans.len() == SEEN_MAX && !w.a.seen.has(0)
+    assert !w.a.receive(first, w.now)
+    // One that is late but not that late still counts, once.
+    let late = sealed(w.b, 7u32, 397, [PING])
+    assert w.a.receive(late, w.now) && !w.a.receive(late, w.now)
+}
+
+test "a stream there is no room for is taken when it comes again" {
+    let w = world(1, Weather {})
+    let frames = std.bytes.Bytes.new()
+    push_data(mut frames, DATA, (4 * STREAMS - 1).to_u16(), 0, b"last that fits")
+    assert w.a.receive(sealed(w.b, 7u32, 0, frames), w.now)
+    frames.clear()
+    push_data(mut frames, DATA, (4 * STREAMS + 1).to_u16(), 0, b"one more")
+    let more = sealed(w.b, 7u32, 1, frames)
+    assert !w.a.receive(more, w.now)
+    assert w.a.stands(w.now) && w.a.streams.len() == 2 * STREAMS
+    w.a.streams[0].given_up = .ByThem
+    w.a.drop(1u16)
+    assert w.a.receive(more, w.now)
+    assert w.a.ready((4 * STREAMS + 1).to_u16()) == 8
+}
+
+test "holes close from the front however many there are, and no other byte is taken before" {
+    let s = Stream { id: 0u16 }
+    for k in 0..HOLES { assert s.arrive(2 * k + 1, b"x", false) is .Taken }
+    assert s.arrive(3 * HOLES, b"x", false) is .Later
+    assert s.arrive(2, b"x", false) is .Later
+    let out = std.bytes.Bytes.new()
+    for k in 0..HOLES {
+        assert s.arrive(2 * k, b"x", false) is .Taken
+        assert s.read(mut out, WINDOW) == 2
+    }
+    assert out.len() == 2 * HOLES && s.got.spans.is_empty()
+}
+
+test "what arrived in another packet does not go again" {
+    let s = Stream { id: 0u16 }
+    assert s.give(Vec.filled(100, 1u8)) == 100
+    s.next = 100
+    s.heard(20, 30)
+    s.heard(50, 60)
+    s.missed(10, 55)
+    assert s.lost.spans == [Span { from: 10, to: 20 }, Span { from: 30, to: 50 }]
+    s.heard(0, 20)
+    assert s.out.base == 30 && s.lost.spans == [Span { from: 30, to: 50 }]
+}
+
+/// A list of flags is slow and plainly right.
+test "runs are a set of numbers" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let runs = Runs {}
+    let flags = Vec.filled(200, false)
+    for _ in 0..3_000 {
+        let (from, to) = (rng.below(180), rng.below(200))
+        let add = rng.below(2) == 0
+        if add { runs.add(from, to) } else { runs.cut(from, to) }
+        for i in from..std.num.max(from, to) { flags[i] = add }
+        assert (for i in 0..200 { if runs.has(i) != flags[i] { break false } } else { true })
+        // Lowest first, none empty and none touching the next.
+        assert (for i in 0..runs.spans.len() { if runs.spans[i].from >= runs.spans[i].to || (i > 0 && runs.spans[i - 1].to >= runs.spans[i].from) { break false } } else { true })
+    }
+}
+test "a handshake that fails leaves nothing behind it" {
+    let out = std.bytes.Bytes.new()
+    // A key nobody can have, as a bad invite may name.
+    assert (try Dial.begin([5; 32], [0; 32], [6; 32], b"", b"", mut out)).is_err()
+    assert out.is_empty()
 }

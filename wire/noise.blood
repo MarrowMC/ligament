@@ -121,10 +121,10 @@ pub struct Dial { priv t: Talk, priv mine: [u8; 32], priv once: [u8; 32] }
 pub fn Dial.begin(mine: [u8; 32], host: [u8; 32], once: [u8; 32], prologue: [u8], payload: [u8], mut out: std.bytes.Bytes) -> Dial fails { Refused } {
     let t = talk(prologue, host)
     let e = std.crypto.x25519_public(once)
-    out.push_bytes(e)
     said(mut t, e)
     mix(mut t, e, false)
     mix_dh(mut t, once, host)?
+    out.push_bytes(e)
     seal(mut t, std.crypto.x25519_public(mine), mut out)?
     mix_dh(mut t, mine, host)?
     seal(mut t, payload, mut out)?
@@ -179,11 +179,11 @@ pub fn Knock.read(mine: [u8; 32], prologue: [u8], message: [u8], mut out: std.by
 /// Lets them in and writes the second message to `out`.
 pub fn Knock.answer(mut k: Knock, psk: [u8; 32], once: [u8; 32], payload: [u8], mut out: std.bytes.Bytes) -> Keys fails { Refused } {
     let e = std.crypto.x25519_public(once)
-    out.push_bytes(e)
     said(mut k.t, e)
     mix(mut k.t, e, false)
     mix_dh(mut k.t, once, k.e)?
     mix_dh(mut k.t, once, k.who)?
+    out.push_bytes(e)
     mix(mut k.t, psk, true)
     seal(mut k.t, payload, mut out)?
     split(mut k.t, false)
