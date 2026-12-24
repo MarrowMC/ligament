@@ -7,13 +7,9 @@ const RING_MIN: u64 = 1_024
 pub struct Ring { bytes: Vec<u8> = [], base: u64 = 0 }
 
 /// Makes room for everything from `base` up to `end`.
-@inline
-fn Ring.hold(mut r: Ring, end: u64) {
-    if end > r.base + r.bytes.len() { r.grow(end) }
-}
+@inline fn Ring.hold(mut r: Ring, end: u64) { if end > r.base + r.bytes.len() { r.grow(end) } }
 
-@cold
-priv fn Ring.grow(mut r: Ring, end: u64) {
+@cold priv fn Ring.grow(mut r: Ring, end: u64) {
     let old = r.bytes.len()
     let size = std.num.max(old, RING_MIN)
     while size < end - r.base { size *= 2 }
@@ -27,8 +23,7 @@ priv fn Ring.grow(mut r: Ring, end: u64) {
 }
 
 /// Writes `data` at its place. `hold` has made room.
-@overflow(wrap)
-fn Ring.put(mut r: Ring, at: u64, data: [u8]) {
+@overflow(wrap) fn Ring.put(mut r: Ring, at: u64, data: [u8]) {
     let dlen = data.len()
     if dlen == 0 { return }
     let cap = r.bytes.len()
@@ -39,8 +34,7 @@ fn Ring.put(mut r: Ring, at: u64, data: [u8]) {
 }
 
 /// Copies `at..at + len` into `out[..len]`.
-@overflow(wrap)
-fn Ring.take_into(r: Ring, at: u64, len: u64, mut out: [u8]) {
+@overflow(wrap) fn Ring.take_into(r: Ring, at: u64, len: u64, mut out: [u8]) {
     if len == 0 { return }
     let cap = r.bytes.len()
     let i = at & (cap - 1)
@@ -50,8 +44,7 @@ fn Ring.take_into(r: Ring, at: u64, len: u64, mut out: [u8]) {
 }
 
 /// Adds the bytes `at..at + len` to `out`.
-@overflow(wrap)
-fn Ring.take(r: Ring, at: u64, len: u64, mut out: std.bytes.Bytes) {
+@overflow(wrap) fn Ring.take(r: Ring, at: u64, len: u64, mut out: std.bytes.Bytes) {
     if len == 0 { return }
     let cap = r.bytes.len()
     let i = at & (cap - 1)

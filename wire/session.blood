@@ -85,8 +85,7 @@ pub fn Session.new(move keys: Keys, theirs: u32, dialled: bool, now: u64) -> Ses
     Session { keys: move keys, theirs, mine, expected, newest_at: now, heard_at: now, said_at: now, scratch: std.bytes.Bytes.new() }
 }
 
-@inline
-fn Session.find(s: Session, id: u16) -> Option<u64> {
+@inline fn Session.find(s: Session, id: u16) -> Option<u64> {
     for i in 0..s.streams.len() { if s.streams[i].id == id { return .Some(i) } }
     .None
 }
@@ -114,8 +113,7 @@ pub fn Session.read(mut s: Session, id: u16, mut out: std.bytes.Bytes, max: u64)
         n = std.num.min(s.held_len.to_u64(), max)
         let off = s.held_off.to_u64()
         out.push_bytes(s.scratch.view_range(off, off + n))
-        s.held_off += n.to_u16()
-        s.held_len -= n.to_u16()
+        s.held_off += n.to_u16(); s.held_len -= n.to_u16()
         s.streams[i].consume(n)
     }
     if n < max && s.streams[i].ready() > 0 { n += s.streams[i].read(mut out, max - n) }
@@ -131,14 +129,7 @@ pub fn Session.drop(mut s: Session, id: u16) {
     if s.streams[i].given_up is .ByThem { s.remove(i) } else { s.streams[i] = Stream { id, given_up: GivenUp.ByUs, word: DROP } }
 }
 
-@derive(Copy, Eq, Show) pub enum Flow {
-    /// It may bring more.
-    More
-    /// They finished it and all of it was read. It stays so after the stream is closed.
-    Ended
-    /// It was given up, or never was.
-    Gone
-}
+@derive(Copy, Eq, Show) pub enum Flow { More, Ended, Gone }
 
 pub fn Session.flow(s: Session, id: u16) -> Flow {
     let next = if id & 1 == s.mine & 1 { s.mine } else { s.expected }
@@ -170,8 +161,7 @@ pub fn Session.delay(s: Session) -> u64 { s.pace.srtt }
 /// The way to the other side changed. Nothing is lost by it, but the pace is found again.
 pub fn Session.moved(mut s: Session, now: u64) { s.pace.forget(now) }
 
-@cold
-fn Session.flush_held(mut s: Session) {
+@cold fn Session.flush_held(mut s: Session) {
     let len = s.held_len.to_u64()
     s.held_len = 0
     if s.find(s.held_id) is .Some(i) {
@@ -184,21 +174,15 @@ fn Session.flush_held(mut s: Session) {
     }
 }
 
-@cold
-fn Session.remove(mut s: Session, i: u64) {
+@cold fn Session.remove(mut s: Session, i: u64) {
     if s.held_len > 0 && s.held_id == s.streams[i].id { s.held_len = 0 }
     let _ = s.streams.remove(i) ?? return
 }
 
-@cold
-fn Session.over(mut s: Session) {
-    s.byes = 0
-    s.keys.wipe()
-}
+@cold fn Session.over(mut s: Session) { s.byes = 0; s.keys.wipe() }
 
 /// Gives back the memory that only a busy stretch needed, once no packet is on its way.
-@cold
-fn Session.rest(mut s: Session) {
+@cold fn Session.rest(mut s: Session) {
     if s.held_len > 0 { s.flush_held() }
     s.flight = []
     s.scratch = std.bytes.Bytes.new()

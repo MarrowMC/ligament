@@ -51,11 +51,13 @@ priv fn Session.accept(mut s: Session, number: u64, frames: [u8], now: u64) -> b
     if r.fate is .Later { return false }
     if r.fate is .Broken { s.leaving = true }
     s.heard_at = now
-    let top = s.seen.top()
-    s.seen.add(number, number + 1)
-    if s.seen.spans.len() > SEEN_MAX {
-        s.floor = s.seen.spans[0].to
-        s.seen.close_up(0, 1)
+    let sn = s.seen.spans.len()
+    let top = if sn == 0 { 0 } else { s.seen.spans[sn - 1].to }
+    if sn > 0 && number == top {
+        s.seen.spans[sn - 1].to = number + 1
+    } else {
+        s.seen.add(number, number + 1)
+        if s.seen.spans.len() > SEEN_MAX { s.floor = s.seen.spans[0].to; s.seen.close_up(0, 1) }
     }
     if number >= top { s.newest_at = now }
     if asks {
@@ -69,22 +71,14 @@ priv fn Session.accept(mut s: Session, number: u64, frames: [u8], now: u64) -> b
 
 /// The stream a frame is about. One they open opens all of theirs before it, so that packets which
 /// overtake each other cannot make one look closed.
-@inline
-priv fn Session.about(mut s: Session, mut r: Reader, id: u16) -> Option<u64> {
-    if s.find(id) is .Some(i) { return .Some(i) }
-    s.about_open(mut r, id)
+@inline priv fn Session.about(mut s: Session, mut r: Reader, id: u16) -> Option<u64> {
+    if s.find(id) is .Some(i) { .Some(i) } else { s.about_open(mut r, id) }
 }
 
-@cold
-priv fn Session.about_open(mut s: Session, mut r: Reader, id: u16) -> Option<u64> {
+@cold priv fn Session.about_open(mut s: Session, mut r: Reader, id: u16) -> Option<u64> {
     if id >= if id & 1 == s.mine & 1 { s.mine } else { ID_MAX } { r.fate = .Broken }
     while r.fate is .Taken && id & 1 != s.mine & 1 && s.expected <= id {
-        if s.streams.len() < 2 * STREAMS {
-            s.streams.push(Stream { id: s.expected })
-            s.expected += 2u16
-        } else {
-            r.fate = .Later
-        }
+        if s.streams.len() < 2 * STREAMS { s.streams.push(Stream { id: s.expected }); s.expected += 2u16 } else { r.fate = .Later }
     }
     if r.fate is .Taken { s.find(id) } else { .None }
 }
@@ -101,19 +95,14 @@ priv fn Session.on_data(mut s: Session, mut r: Reader, frames: [u8], end: bool) 
     let i = s.about(mut r, id) ?? return
     if r.at == frames.len() && s.held_len == 0 && len > 0 && at == s.streams[i].in_.base && s.streams[i].got.spans.is_empty() {
         r.fate = s.streams[i].arrive_held(at, len, end)
-        if r.fate is .Taken && !(s.streams[i].given_up is .ByUs) {
-            s.held_id = id
-            s.held_off = from.to_u16()
-            s.held_len = len.to_u16()
-        }
+        if r.fate is .Taken && !(s.streams[i].given_up is .ByUs) { s.held_id = id; s.held_off = from.to_u16(); s.held_len = len.to_u16() }
         return
     }
     r.fate = s.streams[i].arrive(at, frames[from..r.at], end)
     if s.streams[i].over() { s.remove(i) }
 }
 
-@cold
-priv fn Session.on_word(mut s: Session, mut r: Reader, frames: [u8], word: u8) {
+@cold priv fn Session.on_word(mut s: Session, mut r: Reader, frames: [u8], word: u8) {
     let need: u64 = if word == GRANT { 10 } else { 2 }
     if frames.len() - r.at < need { r.fate = .Broken; return }
     let id = std.bytes.load_u16_le(frames, r.at)
@@ -177,8 +166,7 @@ fn Session.sweep(mut s: Session, now: u64) {
     s.settle()
 }
 
-@cold
-fn Session.lose(mut s: Session, number: u64, now: u64) {
+@cold fn Session.lose(mut s: Session, number: u64, now: u64) {
     let i = number & (s.flight.len() - 1)
     s.flight[i].live = false
     s.pace.lost(s.flight[i], now)
@@ -190,8 +178,7 @@ fn Session.settle(mut s: Session) {
 }
 
 /// Everything that was in a packet has to go again.
-@cold
-fn Session.again(mut s: Session, p: Sent) {
+@cold fn Session.again(mut s: Session, p: Sent) {
     if p.to > p.from && s.find(p.stream) is .Some(k) { s.streams[k].missed(p.from, p.to) }
     // A `DROP` that waits is the higher of the two, and says more than a `GRANT`.
     if p.word != PADDING && s.find(p.about) is .Some(k) { s.streams[k].word = std.num.max(s.streams[k].word, p.word) }

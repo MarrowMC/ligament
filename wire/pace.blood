@@ -73,10 +73,8 @@ fn Pace.took(mut p: Pace, s: Sent, held: u64, now: u64) {
     if p.cwnd < p.enough && p.srtt > p.best + std.num.max(p.best / 2, 10 * MS) { p.enough = p.cwnd }
 }
 
-@cold
-priv fn Pace.repace(mut p: Pace) {
-    p.rate_cwnd = p.cwnd
-    p.rate_srtt = p.srtt
+@cold priv fn Pace.repace(mut p: Pace) {
+    p.rate_cwnd = p.cwnd; p.rate_srtt = p.srtt
     p.rate = (p.srtt * 4 << 16) / (p.cwnd * 5)
 }
 
@@ -87,9 +85,7 @@ fn Pace.went(mut p: Pace, size: u64, now: u64) {
     let gap = if p.srtt < (1u64 << 36) {
         if p.cwnd != p.rate_cwnd || p.srtt != p.rate_srtt { p.repace() }
         (size * p.rate) >> 16
-    } else {
-        size * p.srtt * 4 / (p.cwnd * 5)
-    }
+    } else { size * p.srtt * 4 / (p.cwnd * 5) }
     p.next = std.num.max(p.next, now.saturating_sub(BURST)) + gap
 }
 
