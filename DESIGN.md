@@ -30,7 +30,10 @@ The launcher (another repo) uses `reach` and `together`. Nothing here draws anyt
    mod and an older version are named on their own.
 2. **Players send each other no files.** Only which mod, which version and its hash travel. Files come from the registry.
 3. **Only the owner's changes count.** They are signed. Friends' suggestions wait for the owner's click.
-4. **The game restarts for a new mod.** Minecraft fixes its blocks and items as it starts. Everything else is ours to hide.
+4. **The game restarts only when it has to.** Minecraft fixes its blocks, items and entities as it starts, so a change to
+   those needs a restart. A change that is only code can be swapped in while the world stays open, once Marrow offers that
+   to players and not just to `marrow dev`. Whether a mod can be swapped is a fact the launcher hands in. If nobody knows,
+   the answer is a restart. The click is the same either way.
 5. **A world is backed up before a mod is removed or goes back a version.**
 6. **Start through the relay, move to the direct way without a pause.** The relay can be told not to carry the game at all,
    and then the two wait for the direct way, and are told plainly if there is none.
