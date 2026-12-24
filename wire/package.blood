@@ -1,4 +1,1 @@
-Package {
-    name: "wire"
-    caps: []
-}
+Package { name: "wire", caps: [] }

@@ -2,50 +2,39 @@
 /// it must, and is never larger than the window that bounds it.
 namespace wire
 
-const RING_MIN: u64 = 4_096
+const RING_MIN: u64 = 1_024
 
 pub struct Ring { bytes: Vec<u8> = [], base: u64 = 0 }
 
 /// Makes room for everything from `base` up to `end`.
 fn Ring.hold(mut r: Ring, end: u64) {
-    let need = end - r.base
     let old = r.bytes.len()
-    if need <= old { return }
+    if end <= r.base + old { return }
     let size = std.num.max(old, RING_MIN)
-    while size < need { size *= 2 }
-    let next = [0u8 for _ in 0..size]
+    while size < end - r.base { size *= 2 }
+    let next = Ring { bytes: Vec.filled(size, 0u8) }
     if old > 0 {
-        let at = r.base & (old - 1)
-        let to = r.base & (size - 1)
-        // What lies in one piece in the old one may lie in two in the new, so go byte run by byte run.
-        let moved: u64 = 0
-        while moved < old {
-            let a = (at + moved) & (old - 1)
-            let b = (to + moved) & (size - 1)
-            let n = std.num.min(std.num.min(old - a, size - b), old - moved)
-            let _ = std.slice.copy_bytes(mut next.slice_mut(b, b + n), r.bytes[a..a + n])
-            moved += n
-        }
+        let i = r.base & (old - 1)
+        next.put(r.base, r.bytes[i..])
+        next.put(r.base + old - i, r.bytes[..i])
     }
-    r.bytes = move next
+    r.bytes = move next.bytes
 }
 
 /// Writes `data` at its place. `hold` has made room.
 fn Ring.put(mut r: Ring, at: u64, data: [u8]) {
     if data.is_empty() { return }
-    let size = r.bytes.len()
-    let i = at & (size - 1)
-    let n = std.num.min(data.len(), size - i)
-    let _ = std.slice.copy_bytes(mut r.bytes.slice_mut(i, i + n), data[0..n])
-    if n < data.len() { let _ = std.slice.copy_bytes(mut r.bytes.slice_mut(0, data.len() - n), data[n..]) }
+    let i = at & (r.bytes.len() - 1)
+    let n = std.num.min(data.len(), r.bytes.len() - i)
+    let _ = std.slice.copy_bytes(mut r.bytes.slice_mut(i, i + n), data[..n])
+    let _ = std.slice.copy_bytes(mut r.bytes.slice_mut(0, data.len() - n), data[n..])
 }
 
 /// Adds the bytes `at..at + len` to `out`.
 fn Ring.take(r: Ring, at: u64, len: u64, mut out: std.bytes.Bytes) {
     if len == 0 { return }
-    let size = r.bytes.len()
-    let i = at & (size - 1)
-    let n = std.num.min(len, size - i)
+    let i = at & (r.bytes.len() - 1)
+    let n = std.num.min(len, r.bytes.len() - i)
     out.push_bytes(r.bytes[i..i + n])
-    if n < len { out.push_bytes(r.bytes[0..len - n]) }
+    out.push_bytes(r.bytes[..len - n])
 }
