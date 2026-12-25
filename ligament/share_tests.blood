@@ -5,12 +5,12 @@ namespace ligament
 priv struct Parcel { priv at: u64, priv from: std.sys.SocketAddr, priv to: std.sys.SocketAddr, priv bytes: std.bytes.Bytes }
 
 /// A friend's program, and whether it is running and heard.
-priv struct Sam { priv key: [u8; 32], priv guest: reach.Guest, priv follower: Follower, priv home: std.sys.SocketAddr, priv hidden: bool }
+priv struct Sam { priv key: [u8; 32], priv guest: reach.Guest, priv follower: share.Follower, priv home: std.sys.SocketAddr, priv hidden: bool }
 
 priv struct World {
     priv relay: relay.Relay
     priv host: reach.Host
-    priv owner: Owner
+    priv owner: share.Owner
     priv link: reach.Invite
     priv sams: Vec<Sam> = []
     priv parcels: Vec<Parcel> = []
@@ -52,7 +52,7 @@ priv fn world(seed: u64, talks: bool) -> World fails { together.Refused } {
     let w = World {
         relay: relay.Relay.new(relay.Config {}, random(mut rng))
         link: host.invite(reach.Terms { one_use: false, ask_first: false })
-        host: move host, owner: Owner.new(together.Host { pack: move pack }), rng: move rng
+        host: move host, owner: share.Owner.new(together.Host { pack: move pack }), rng: move rng
     }
     w.owner.host.turn(.Open)
     w
@@ -66,7 +66,7 @@ priv fn World.dial(mut w: World, key: [u8; 32], name: str, hidden: bool) -> reac
 priv fn World.join(mut w: World, name: str, hidden: bool) -> u64 fails { wire.Refused } {
     let key = random(mut w.rng)
     let i = w.sams.len()
-    w.sams.push(Sam { key, guest: w.dial(key, name, hidden)?, follower: Follower.new(together.Guest.new(name, .None)), home: at(0x02020202 + i.to_u32(), 5_000u16), hidden })
+    w.sams.push(Sam { key, guest: w.dial(key, name, hidden)?, follower: share.Follower.new(together.Guest.new(name, .None)), home: at(0x02020202 + i.to_u32(), 5_000u16), hidden })
     i
 }
 
@@ -147,7 +147,7 @@ priv fn World.publish(mut w: World, move mods: Vec<together.Mod>) -> bool fails 
 
 /// Sam's click, and all that their launcher does after it until the game runs or waits for the world.
 priv fn World.press(mut w: World, i: u64) -> bool {
-    let c = w.sams[i].follower.change() ?? return false
+    let c = offered(w.sams[i].follower) ?? return false
     if !w.sams[i].follower.guest.press(c, w.now) { return false }
     if w.stage(i) is .Get { w.sams[i].follower.guest.ready(c.hash, w.now) }
     if w.stage(i) is .Join { w.sams[i].follower.guest.joined() }
@@ -215,7 +215,7 @@ test "a friend whose connection breaks comes back to the pack as it is then, and
     w.again(i)?
     w.run(2_000)
     assert w.sams[i].follower.is_linked() && w.stage(i) is .Offer && w.owner.friends.len() == 1
-    let c = w.sams[i].follower.change() ?? fail together.Refused {}
+    let c = offered(w.sams[i].follower) ?? fail together.Refused {}
     assert c.added == ["mod-3"] && w.press(i) && w.stage(i) is .Wait
     // Their program ends and starts again before the owner noticed.
     w.again(i)?
@@ -263,7 +263,7 @@ test "one friend who comes back ten times has no more suggestions than one who s
     let (eve, kim) = (w.join("Eve", true)?, w.join("Kim", true)?)
     w.run(1_000)
     for n in 0..10 {
-        w.sams[eve].follower = Follower.new(together.Guest.new("Eve $n", .None))
+        w.sams[eve].follower = share.Follower.new(together.Guest.new("Eve $n", .None))
         for k in 0..together.ASKS { assert w.sams[eve].follower.guest.suggest("mod-${n * 10 + k + 100}", "") }
         w.again(eve)?
         w.run(1_000)
@@ -316,19 +316,19 @@ test "on a bad road, with people who come and go, everyone ends at the owner's p
 test "what is shown says the stage, the button and the line, and that nothing was installed" {
     let w = world(7, true)?
     let i = w.join("Sam", false)?
-    assert w.sams[i].follower.words(w.now).contains("shares no pack")
+    assert words_for(w.sams[i].follower, w.now).contains("shares no pack")
     w.run(1_000)
-    let offer = w.sams[i].follower.words(w.now)
+    let offer = words_for(w.sams[i].follower, w.now)
     for part in ["\"Alex's pack\", revision 1, for Minecraft 26.4.1", "Stage:  Offer\n", "Button: Join: adds mod-0 and 2 more\n", "Line:   adds mod-0, mod-1 and mod-2\n", "Nobody has asked the registry"] { assert offer.contains(part) }
-    let c = w.sams[i].follower.change() ?? fail together.Refused {}
+    let c = offered(w.sams[i].follower) ?? fail together.Refused {}
     assert w.sams[i].follower.guest.press(c, w.now)
-    let after = w.sams[i].follower.words(w.now)
+    let after = words_for(w.sams[i].follower, w.now)
     assert after.contains("a launcher fetches 3 mods") && after.contains("nothing on your computer has changed")
     // A new revision takes the yes back, and is offered.
     assert w.publish(mods(4))?
     w.run(1_000)
-    assert w.sams[i].follower.words(w.now).contains("revision 2") && w.stage(i) is .Offer
+    assert words_for(w.sams[i].follower, w.now).contains("revision 2") && w.stage(i) is .Offer
     w.sams[i].guest.node.peers[0].end_talk()
     w.run(1_000)
-    assert w.sams[i].follower.words(w.now).contains("does not share")
+    assert words_for(w.sams[i].follower, w.now).contains("does not share")
 }

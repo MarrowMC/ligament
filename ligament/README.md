@@ -88,7 +88,7 @@ to yourself, and keep it: without it your friends' launchers take the next list 
 
 ## For a launcher
 
-`share.blood` joins `together` to `reach`: an `Owner` beside a `reach.Host`, a `Follower` beside a `reach.Guest`, and one
+The package [`share`](../share/share.blood) joins `together` to `reach`: an `Owner` beside a `reach.Host`, a `Follower` beside a `reach.Guest`, and one
 call in the loop, after `pump` and before `say`. Neither touches a socket, a file or a clock.
 
 ```blood
