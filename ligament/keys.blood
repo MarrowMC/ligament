@@ -114,3 +114,10 @@ test "secret files round-trip, refuse symbolic links and reject bad flags" {
         assert got.view_of() == k.pack().view_of()
     }
 }
+
+test "a disk that says no does not end the game when somebody was let in" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        keep(Keys { key: [1; 32] }, "/no such folder/keys")
+        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("Who you let in could not be written down")
+    }
+}

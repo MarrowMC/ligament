@@ -194,7 +194,7 @@ priv fn host(a: Asked, packs: Vec<together.Pack>, typed: std.sync.Channel<Typed>
             if e is .Ready { say_link(h.invite(reach.Terms { one_use: false, ask_first: !a.open }), a.open) }
             if e is .Joined { .. } {
                 keys.devices = h.door.devices.clone()
-                keys.save(a.keys)?
+                keep(keys, a.keys)
             }
             say_event(e)
         }
@@ -204,6 +204,12 @@ priv fn host(a: Asked, packs: Vec<together.Pack>, typed: std.sync.Channel<Typed>
     h.node.leave()
     for _ in 0..GOODBYES { live.say { mut out, now => h.send(mut out, now) } }
     0
+}
+
+/// Keeps who was let in. If that fails the game goes on.
+priv fn keep(keys: Keys, path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let why = try { return keys.save(path)? } catch { std.sys.IoError { kind, path: at } => "$at ${kind.message()}" }
+    say("Who you let in could not be written down, and they will have to ask again next time: $why.")
 }
 
 priv fn say_link(i: reach.Invite, open: bool) needs { std.sys.Stdio } {
