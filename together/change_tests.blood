@@ -179,3 +179,8 @@ test "an update that may do more than before says so, whatever else there is" {
     assert pressed(c, true, .Open) == .Some("Restart and join: lets JEI do more")
     assert c.line({ id => named(id) }) == "lets JEI do more: change the world, open menus; adds new; updates JEI"
 }
+
+test "a name is cut by its letters and not by its bytes" {
+    let name = "Ж".repeat(32)
+    assert short(name) == name && short("${name}Ж") == "${"Ж".repeat(29)}…"
+}

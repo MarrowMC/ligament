@@ -47,15 +47,11 @@ pub struct Guest {
     priv inbox: Inbox = Inbox.new()
 }
 
-/// Keeps `name` to what `HELLO` allows: at most `TEXT` bytes, with no ASCII control characters.
+/// Keeps of `name` what the owner takes, for they end the talk with whoever sends more.
 priv fn clean_name(name: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(std.num.min(name.len(), TEXT))
-    for i in 0..name.len() {
-        let b = name.byte(i)
-        if b >= ' ' && b != 127u8 { out.push_byte(b) }
-    }
-    let s = out.to_str() ?? ""
-    if s.len() <= TEXT { s } else { s[..s.floor_char_boundary(TEXT)].clone() }
+    let said = ""
+    for c in name.chars() { if is_shown(c) { said.push_char(c) } }
+    said[..said.floor_char_boundary(TEXT)].clone()
 }
 
 pub fn Guest.new(name: str, move follow: Option<Follow>) -> Guest { Guest { name: clean_name(name), follow: move follow } }
