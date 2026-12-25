@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  BLOOD_VERSION: "0.0.22"
+  BLOOD_ARCHIVE_SHA256: "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b"
+
+jobs:
+  check:
+    name: Check, test and build (linux-x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install clang
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang libc6-dev
+
+      - name: Install pinned Blood
+        run: |
+          set -euo pipefail
+          name="blood-${BLOOD_VERSION}-linux-x86_64"
+          archive="$RUNNER_TEMP/$name.tar.gz"
+          curl -fsSL --retry 3 --max-time 180 -o "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/$name.tar.gz"
+          printf '%s  %s\n' "$BLOOD_ARCHIVE_SHA256" "$archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/blood"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          "$RUNNER_TEMP/blood/blood" --version
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      - name: Check
+        run: blood --no-color check --all-errors
+
+      - name: Lint
+        run: blood --no-color lint
+
+      # The simulated worlds are slow without optimization on a small machine.
+      - name: Test
+        run: blood --no-color test --timeout=180
+
+      - name: Build
+        run: |
+          mkdir -p out
+          blood --no-color build ligament.main --release --opt s -o out/ligament
+          blood --no-color build relay.main --release --opt s -o out/relay
+          ls -l out
