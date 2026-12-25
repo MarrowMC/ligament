@@ -6,7 +6,7 @@ Lets a friend into your Minecraft world by a link, and tells them which mods it 
 
 ## Build it
 
-Install Blood 0.0.22. On Windows it also needs the Visual Studio Build Tools with C++. Then, from the top of
+Install Blood 0.0.23. On Windows it also needs the Visual Studio Build Tools with C++. Then, from the top of
 the repository:
 
 ```sh
