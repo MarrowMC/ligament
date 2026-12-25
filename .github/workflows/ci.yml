@@ -61,3 +61,25 @@ jobs:
           blood --no-color build ligament.main --release --opt s -o out/ligament
           blood --no-color build relay.main --release --opt s -o out/relay
           ls -l out
+
+      # As relay/README.md says, down to the port, and killed in the middle of a game.
+      - name: Run the relay as a service
+        run: |
+          set -euo pipefail
+          sudo install -m 755 out/relay /usr/local/bin/ligament-relay
+          sudo install -m 644 relay/ligament-relay.service /etc/systemd/system/
+          sudo systemctl enable --now ligament-relay
+          sleep 1
+          MIDWAY='sudo systemctl kill -s KILL ligament-relay' relay/try.sh 127.0.0.1:443
+          # A subnet that is denied gets nothing.
+          sudo mkdir -p /etc/systemd/system/ligament-relay.service.d
+          printf '[Service]\nIPAddressDeny=127.0.0.0/8\n' | sudo tee /etc/systemd/system/ligament-relay.service.d/deny.conf
+          sudo systemctl daemon-reload
+          sudo systemctl restart ligament-relay
+          if relay/try.sh 127.0.0.1:443; then echo 'The subnet was not denied.'; exit 1; fi
+          systemctl status ligament-relay --no-pager
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ligament-linux-x86_64
+          path: out/

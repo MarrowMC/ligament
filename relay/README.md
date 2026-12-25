@@ -25,7 +25,8 @@ There is no key to keep. A new one is made at each start, and hosts are back wit
 
 ## Run it for others
 
-It takes a Linux server with systemd and glibc 2.34 or newer, such as Ubuntu 22.04 or Debian 12:
+It takes a Linux x86-64 server with systemd and glibc 2.34 or newer, such as Ubuntu 22.04 or Debian 12. Build `out/relay` there, or take
+it from `ligament-linux-x86_64`, which each run of the CI workflow keeps:
 
 ```sh
 sudo install -m 755 out/relay /usr/local/bin/ligament-relay
@@ -37,8 +38,11 @@ sudo systemctl enable --now ligament-relay
 - Give the name one `A` record, straight to the server. A proxy for websites in front of it carries no UDP of ours, and
   with two servers behind one name a host and a guest could each ask another.
 - What `--rate` allows is for each link. There is no limit for all of them together, so mind what the server's traffic costs.
-- To see that it works, run `ligament host --relay NAME:443 --port 25565` from another network. It prints a link once
-  the relay has given it a room, and says that the relay does not answer if not.
+- If other machines are in the same subnet as the server, say `IPAddressDeny=` and that subnet, such as `192.0.2.0/24`, under
+  `[Service]` in `sudo systemctl edit ligament-relay`. Nobody plays from there, and 5,000 packets a second that only claim to be
+  from machines there that do not exist held the relay up for 3 seconds at a time.
+- To see that it works, run `relay/try.sh NAME:443` from another network, with `out/ligament` built. It plays through the relay for
+  a moment and says how long a message took.
 
 To update, install the new file and `sudo systemctl restart ligament-relay`. Who plays directly does not notice, and who plays
 over the relay stands still for a few seconds.
