@@ -149,13 +149,20 @@ priv fn push_text(mut out: std.bytes.Bytes, text: str) {
     out.push_str(text)
 }
 
-/// A text without control characters.
+/// A text that can be shown as it is.
 priv fn take_text(mut r: std.bytes.Reader) -> str fails { Refused } {
     let len = r.u8() ?? fail Refused {}
     if len > TEXT { fail Refused {} }
     let bytes = r.take(len.to_u64()) ?? fail Refused {}
-    if bytes.any({ b => b < ' ' || b == 127u8 }) { fail Refused {} }
-    std.bytes.to_str(bytes) ?? fail Refused {}
+    let text = std.bytes.to_str(bytes) ?? fail Refused {}
+    for c in text.chars() { if !is_shown(c) { fail Refused {} } }
+    text
+}
+
+/// Not what steers a terminal, begins a line, turns text around or cannot be seen. What joins letters stays.
+priv fn is_shown(c: u32) -> bool {
+    !(c < 32 || (c >= 127 && c < 160) || c == 0x61c || c == 0x200b || c == 0x200e || c == 0x200f
+        || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff)
 }
 
 priv fn take_side(mut r: std.bytes.Reader) -> Side fails { Refused } {

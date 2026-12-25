@@ -375,3 +375,8 @@ priv fn sealed_echo(key: [u8; 32], number: u32, count: u64, mark: u64) -> std.by
     move p
 }
 
+test "a name is shown as it was meant, without what steers a screen, and is never nothing" {
+    for name in ["Zoë’s PC", "می‌خواهم", "👩‍💻"] { assert tidy(std.bytes.of_str(name)) == name }
+    assert tidy(std.bytes.of_str(" \u{feff}A\u{202e}d\u{2028}a\u{85}\u{61c}\n")) == "Ada"
+    for name in ["", "  ", "\u{200b}\u{2066}"] { assert tidy(std.bytes.of_str(name)) == "?" }
+}

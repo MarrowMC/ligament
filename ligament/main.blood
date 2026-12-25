@@ -142,7 +142,7 @@ priv fn sign(list: str) -> Option<(together.Pack, bool)> needs { std.sys.Random,
 }
 
 /// Tells the friends of a pack that the owner put out.
-priv fn Owner.put_out(mut o: Owner, move p: together.Pack) needs { std.sys.Stdio } {
+priv fn share.Owner.put_out(mut o: share.Owner, move p: together.Pack) needs { std.sys.Stdio } {
     let c = change_to(o.host.pack, p)
     let name = "${called_pack(p)}, with ${some_mods(p)}"
     if !o.host.publish(p, c) { return say("Nothing was put out: it does not follow from the pack before it.") }
@@ -156,13 +156,13 @@ priv fn some_mods(p: together.Pack) -> str { if p.mods.len() == 1 { "1 mod" } el
 /// Runs until they press Ctrl+C.
 priv fn host(a: Asked, packs: Vec<together.Pack>, typed: std.sync.Channel<Typed>, stop: std.sys.SignalWatcher) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Signals } fails { std.sys.IoError, std.os.Errno } {
     let relay = a.relay ?? return 2
-    let owners: Vec<Owner> = []
+    let owners: Vec<share.Owner> = []
     for p in packs {
         say("Your friends follow ${called_pack(p)}, with ${some_mods(p)}. Have your world open with exactly those.\nWhen you change ${a.pack}, start your world with the new mods, and then type p and Enter to tell your friends.")
         let host = together.Host { pack: p.clone() }
         // They gave the port of a world that is open.
         host.turn(.Open)
-        owners.push(Owner.new(move host))
+        owners.push(share.Owner.new(move host))
     }
     let keys = Keys.open(a.keys)?
     let live = reach.Live.open(relay, reach.Tunnel.to_game(a.port))?
@@ -194,7 +194,7 @@ priv fn host(a: Asked, packs: Vec<together.Pack>, typed: std.sync.Channel<Typed>
             if e is .Ready { say_link(h.invite(reach.Terms { one_use: false, ask_first: !a.open }), a.open) }
             if e is .Joined { .. } {
                 keys.devices = h.door.devices.clone()
-                keys.save(a.keys)?
+                keep(keys, a.keys)
             }
             say_event(e)
         }
@@ -204,6 +204,12 @@ priv fn host(a: Asked, packs: Vec<together.Pack>, typed: std.sync.Channel<Typed>
     h.node.leave()
     for _ in 0..GOODBYES { live.say { mut out, now => h.send(mut out, now) } }
     0
+}
+
+/// Keeps who was let in. If that fails the game goes on.
+priv fn keep(keys: Keys, path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let why = try { return keys.save(path)? } catch { std.sys.IoError { kind, path: at } => "$at ${kind.message()}" }
+    say("Who you let in could not be written down, and they will have to ask again next time: $why.")
 }
 
 priv fn say_link(i: reach.Invite, open: bool) needs { std.sys.Stdio } {
@@ -254,7 +260,7 @@ priv fn letter(typed: std.sync.Channel<Typed>) -> u8 { match typed.try_recv() { 
 @derive(Copy, Eq) priv struct Shown { priv stage: together.Stage = .Meeting, priv world: together.World = .Closed, priv hash: [u8; 32] = [0; 32], priv linked: bool = false }
 
 /// What a launcher would show now, and what only a launcher can do about it.
-pub fn Follower.words(f: Follower, now: u64) -> str {
+priv fn words_for(f: share.Follower, now: u64) -> str {
     let .Some(it) = f.guest.follow else { return "The host shares no pack here, so have the same mods as they do." }
     let stage = f.guest.stage(now)
     let named = "$stage".replace("Stage.", "")
@@ -279,7 +285,7 @@ priv fn join(a: Asked, typed: std.sync.Channel<Typed>, stop: std.sys.SignalWatch
     }
     say_who_sees_what(a)
     say("Asking to be let in ...")
-    let f = Follower.new(together.Guest.new(a.name, .None))
+    let f = share.Follower.new(together.Guest.new(a.name, .None))
     let (shown, words) = (Shown {}, "")
     while g.node.over is .None {
         if is_over(stop) {
@@ -292,13 +298,13 @@ priv fn join(a: Asked, typed: std.sync.Channel<Typed>, stop: std.sys.SignalWatch
         f.turn(mut g.node, live.now)
         // A yes is to what they were shown, which is not always the newest.
         let key = letter(typed)
-        if key == 'y' && f.change() is .Some(c) {
+        if key == 'y' && offered(f) is .Some(c) {
             if c.hash == shown.hash { let _ = f.guest.press(c, live.now) }
         }
         let seen: [u8; 32] = if f.guest.follow is .Some(it) { it.seen.hash } else { [0; 32] }
         let is = Shown { stage: f.guest.stage(live.now), world: f.guest.world, hash: seen, linked: f.is_linked() }
         if is != shown && (is.stage != .Meeting || !is.linked) {
-            let new = f.words(live.now)
+            let new = words_for(f, live.now)
             if new != words { say(new) }
             words = move new
         }

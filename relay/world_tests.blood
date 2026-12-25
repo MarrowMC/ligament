@@ -105,7 +105,7 @@ priv fn World.step(mut w: World, until: u64) -> bool {
     while w.host.send(mut out, w.now) is .Some(to) { w.put(0, to, out) }
     for i in 0..w.guests.len() { while w.guests[i].send(mut out, w.now) is .Some(to) { w.put(i + 1, to, out) } }
     let next = std.num.min(w.host.due(w.now), std.num.max(w.relay.due(), w.now))
-    for g in w.guests { next = std.num.min(next, g.due(w.now)) }
+    for g in w.guests { if g.node.over is .None { next = std.num.min(next, g.due(w.now)) } }
     for p in w.parcels { next = std.num.min(next, p.at) }
     if next > until { w.now = until; return false }
     w.now = std.num.max(next, w.now + 1_000)

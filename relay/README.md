@@ -23,6 +23,26 @@ blood build relay.main --release --opt s -o out/relay      # out/relay.exe on Wi
 
 There is no key to keep. A new one is made at each start, and hosts are back within seconds.
 
+## Run it for others
+
+It takes a Linux server with systemd and glibc 2.34 or newer, such as Ubuntu 22.04 or Debian 12:
+
+```sh
+sudo install -m 755 out/relay /usr/local/bin/ligament-relay
+sudo install -m 644 relay/ligament-relay.service /etc/systemd/system/
+sudo systemctl enable --now ligament-relay
+```
+
+- Open UDP port 443 in the server's firewall and in the provider's.
+- Give the name one `A` record, straight to the server. A proxy for websites in front of it carries no UDP of ours, and
+  with two servers behind one name a host and a guest could each ask another.
+- What `--rate` allows is for each link. There is no limit for all of them together, so mind what the server's traffic costs.
+- To see that it works, run `ligament host --relay NAME:443 --port 25565` from another network. It prints a link once
+  the relay has given it a room, and says that the relay does not answer if not.
+
+To update, install the new file and `sudo systemctl restart ligament-relay`. Who plays directly does not notice, and who plays
+over the relay stands still for a few seconds.
+
 ## How it works
 
 A host holds a room, named by a hash of its public key. A guest who has an invite can work out that name and

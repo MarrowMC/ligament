@@ -1,0 +1,6 @@
+Package {
+    name: "share"
+    // It uses none of these itself. They are what `reach` has to be let do.
+    deps: [Dep { name: "reach", caps: [.Net, .Clock, .Random] }, Dep { name: "together" }]
+    caps: [.Net, .Clock, .Random]
+}

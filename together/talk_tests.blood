@@ -643,3 +643,12 @@ test "a foreign pack, trailing bytes and a friend's pack leave state and memory 
     let cb = Follow { seen: two }.change(Mine {}, big)
     assert cb.left == std.u64.MAX && cb.line({ id => id.clone() }).contains("GB")
 }
+
+test "of a name only what an owner takes is sent, and the talk goes on" {
+    let h = host_of(1)?
+    let g = Guest.new("${"Zoë".repeat(30)}\n\u{202e}", .None)
+    g.meet()
+    let l = Line.new(key_of(9u8))
+    let buf = std.bytes.Bytes.new()
+    assert g.send(mut buf) && l.receive(mut h, buf) && l.friend.name == "Zoë".repeat(16)
+}

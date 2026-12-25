@@ -183,9 +183,14 @@ priv fn list(ids: Vec<str>, most: u64, name: str -> str) -> str {
     out
 }
 
-/// A name that fits on a button.
+/// A name that fits on a button, whatever script it is in.
 priv fn short(name: str) -> str {
-    if name.len() <= 32 { name.clone() } else { "${name[0..name.floor_char_boundary(29)].trim()}…" }
+    let (first, n): (str, u64) = ("", 0)
+    for c in name.chars() {
+        n += 1
+        if n <= 29 { first.push_char(c) }
+    }
+    if n <= 32 { name.clone() } else { "${first.trim()}…" }
 }
 
 priv fn size(bytes: u64) -> str {

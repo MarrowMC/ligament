@@ -4,7 +4,7 @@
 ///
 /// Nothing waits here: a message is only made when all of it fits into the stream, so whoever is slow
 /// to read hears of several changes as one. A talk that makes no sense is ended, and the game goes on.
-namespace ligament
+namespace share
 
 /// The talk with one friend, for as long as this session of theirs lasts.
 pub struct Sharing { priv peer: u32, pub line: together.Line }
@@ -73,22 +73,6 @@ pub fn Follower.turn(mut f: Follower, mut n: reach.Node, now: u64) {
         let _ = n.peers[0].say(f.piece)
     }
 }
-
-/// The change that is offered now, for a program that knows nothing of the mods but what the host says.
-/// A launcher asks the registry instead and calls `Follow.change` with what it found.
-pub fn Follower.change(f: Follower) -> Option<together.Change> {
-    let .Some(it) = f.guest.follow else { return .None }
-    .Some(it.change(together.Mine {}, unchecked(it.seen)))
-}
-
-/// What an owner's own next pack changes, as far as can be known here.
-priv fn change_to(now: together.Pack, next: together.Pack) -> together.Change {
-    together.Follow { seen: next.clone(), have: .Some(now.clone()) }.change(together.Mine {}, unchecked(next))
-}
-
-/// Not facts at all, but the pack's own word for it: nobody was asked what these mods may do or how large
-/// they are.
-priv fn unchecked(p: together.Pack) -> Vec<together.Fact> { [together.Fact { mod: m.clone(), reaches_out: false, left: 0 } for m in p.mods] }
 
 priv fn Follower.part(mut f: Follower, now: u64) {
     f.guest.lost(now)

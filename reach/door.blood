@@ -160,15 +160,18 @@ priv fn Knocker.turn_away(mut k: Knocker, why: Why, mut out: std.bytes.Bytes) ->
     .None
 }
 
-/// A name as it can be shown: without what would steer a terminal or turn text around.
+/// A name as it can be shown, and a question mark if nothing of it can.
 priv fn tidy(name: [u8]) -> str {
-    let out = std.bytes.Bytes.with_capacity(NAME)
-    let text = std.text.from_utf8_lossy(name)
-    for c in text.chars() {
-        if c < 32 || (c >= 127 && c < 160) || (c >= 0x200b && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) { continue }
-        let _ = out.push_scalar(c)
-    }
-    out.to_str() ?? ""
+    let (text, out) = (std.text.from_utf8_lossy(name), "")
+    for c in text.chars() { if is_shown(c) { out.push_char(c) } }
+    let left = out.trim()
+    if left.is_empty() { "?" } else { left.clone() }
+}
+
+/// Not what steers a terminal, begins a line, turns text around or cannot be seen. What joins letters stays.
+priv fn is_shown(c: u32) -> bool {
+    !(c < 32 || (c >= 127 && c < 160) || c == 0x61c || c == 0x200b || c == 0x200e || c == 0x200f
+        || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff)
 }
 
 priv fn proves(secret: [u8; 32], hello: [u8], proof: [u8]) -> bool { std.crypto.ct_eq(mac(secret, hello[..8]), proof) }

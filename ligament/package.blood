@@ -1,6 +1,6 @@
 Package {
     name: "ligament"
-    deps: [Dep { name: "reach", caps: [.Net, .Clock, .Random] }, Dep { name: "together" }]
+    deps: [Dep { name: "reach", caps: [.Net, .Clock, .Random] }, Dep { name: "together" }, Dep { name: "share", caps: [.Net, .Clock, .Random] }]
     // The tests need someone to introduce the two sides.
     test_deps: [Dep { name: "relay", caps: [.Net, .Clock, .Random, .Stdio, .Env] }]
     caps: [.Net, .Clock, .Random, .Stdio, .Env, .Fs, .Process, .Scheduler]
