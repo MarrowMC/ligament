@@ -24,9 +24,10 @@ jobs:
   deploy:
     name: Deploy relay (linux-x86_64)
     runs-on: ubuntu-24.04
+    environment: production
     timeout-minutes: 20
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
@@ -98,18 +99,16 @@ jobs:
             -o ConnectTimeout=15
           )
 
+          # ligament-relay.service is installed once on the VPS; only replace the binary and restart.
           remote_home="/home/${RELAY_USER}"
           scp "${ssh_opts[@]}" out/relay "${RELAY_USER}@${RELAY_HOST}:${remote_home}/relay"
-          scp "${ssh_opts[@]}" relay/ligament-relay.service "${RELAY_USER}@${RELAY_HOST}:${remote_home}/ligament-relay.service"
 
           ssh "${ssh_opts[@]}" "${RELAY_USER}@${RELAY_HOST}" \
             "set -eu
             sudo -n /usr/bin/install -m 755 ${remote_home}/relay /usr/local/bin/ligament-relay
-            sudo -n /usr/bin/install -m 644 ${remote_home}/ligament-relay.service /etc/systemd/system/ligament-relay.service
-            sudo -n /usr/bin/systemctl daemon-reload
             sudo -n /usr/bin/systemctl restart ligament-relay
             sleep 1
-            sudo -n /usr/bin/systemctl is-active ligament-relay"
+            /usr/bin/systemctl is-active ligament-relay"
 
       - name: Check public relay
         run: relay/try.sh "${RELAY_HOST}:443"

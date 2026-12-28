@@ -47,8 +47,10 @@ sudo systemctl enable --now ligament-relay
 To update, install the new file and `sudo systemctl restart ligament-relay`. Who plays directly does not notice, and who plays
 over the relay stands still for a few seconds.
 
-The [Deploy relay](../.github/workflows/deploy.yml) workflow deploys to `relay.marrowmc.com` after CI passes on `main` (and on
-manual dispatch) using the `RELAY_SSH_KEY` and `RELAY_KNOWN_HOSTS` repository secrets, then checks it with `relay/try.sh`.
+The [Deploy relay](../.github/workflows/deploy.yml) workflow updates `/usr/local/bin/ligament-relay` on `relay.marrowmc.com` and
+restarts `ligament-relay` after CI passes on `main` (or on manual dispatch from `main`), then checks it with `relay/try.sh`.
+It runs in the `production` environment using `RELAY_SSH_KEY` and `RELAY_KNOWN_HOSTS`; `ligament-relay.service` is installed once
+on the server and is not deployed by the workflow.
 
 ## How it works
 
