@@ -47,6 +47,9 @@ sudo systemctl enable --now ligament-relay
 To update, install the new file and `sudo systemctl restart ligament-relay`. Who plays directly does not notice, and who plays
 over the relay stands still for a few seconds.
 
+The [Deploy relay](../.github/workflows/deploy.yml) workflow deploys to `relay.marrowmc.com` after CI passes on `main` (and on
+manual dispatch) using the `RELAY_SSH_KEY` and `RELAY_KNOWN_HOSTS` repository secrets, then checks it with `relay/try.sh`.
+
 ## How it works
 
 A host holds a room, named by a hash of its public key. A guest who has an invite can work out that name and
