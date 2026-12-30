@@ -21,7 +21,7 @@ end to end. Nobody opens a port or rents a server for the game.
 
 ## Build and test
 
-Install Blood 0.0.27, then from here:
+Install Blood 0.0.28, then from here:
 
 ```sh
 blood build ligament.main --release --opt s -o out/ligament
