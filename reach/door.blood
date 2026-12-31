@@ -186,7 +186,7 @@ pub fn Door.hear(mut d: Door, way: Way, msg: [u8], now: u64, wall: u64, mut out:
         k.secret = pair_secret(v.secret, k.who)
         if v.is_over(wall) || !proves(k.secret, hello, proof) { continue }
         k.invite = v.secret
-        if known is .Some(_) || !v.terms.ask_first { return d.let_in(move k) }
+        if known is .Some(_) || !v.terms.ask_first { return d.let_in(move k, mut out) }
         return d.wait(move k, mut out)
     }
     k.turn_away(.BadInvite, mut out)
@@ -262,19 +262,30 @@ priv fn wall_now(d: Door, now: u64) -> u64 {
     if std.u64.MAX - d.wall < elapsed { std.u64.MAX } else { d.wall + elapsed }
 }
 
-/// Remembers the device, and spends an invite that is good for one.
-priv fn Door.let_in(mut d: Door, move k: Knocker) -> Option<Knocker> {
-    let .Some(v) = d.invites.find_index({ v => v.secret == k.invite }) else {
-        k.knock.wipe()
-        return .None
+/// Drops the oldest unblocked devices until `d.devices` has room for one more.
+/// Returns `false` when every slot holds a blocked device.
+priv fn Door.make_room(mut d: Door) -> bool {
+    while d.devices.len() >= DEVICES {
+        let .Some(old) = d.devices.find_index({ o => !o.blocked }) else { return false }
+        let _ = d.devices.try_remove(old)
     }
+    true
+}
+
+/// Remembers the device, and spends an invite that is good for one. Never evicts a blocked device.
+priv fn Door.let_in(mut d: Door, move k: Knocker, mut out: std.bytes.Bytes) -> Option<Knocker> {
+    let .Some(v) = d.invites.find_index({ v => v.secret == k.invite }) else {
+        return k.turn_away(.BadInvite, mut out)
+    }
+    let known = d.find(k.who)
+    if known is .Some(i) && d.devices[i].blocked { return k.turn_away(.Refused, mut out) }
+    if known is .None && !d.make_room() { return k.turn_away(.Full, mut out) }
     if d.invites[v].terms.one_use { let _ = d.invites.try_remove(v) }
     let now = Device { who: k.who, secret: k.secret, last: k.last }
-    if d.find(k.who) is .Some(i) {
+    if known is .Some(i) {
         d.devices[i] = move now
         return .Some(move k)
     }
-    while d.devices.len() >= DEVICES { let _ = d.devices.try_remove(d.devices.find_index({ o => !o.blocked }) ?? 0) }
     d.devices.push(move now)
     .Some(move k)
 }
@@ -289,7 +300,12 @@ pub fn Door.decide(mut d: Door, who: [u8; 32], yes: bool, wall: u64 = 0) -> Opti
     let at = std.num.max(wall, d.wall)
     let .Some(v) = d.invites.find_index({ v => v.secret == d.knocks[i].invite }) else { return d.knocks[i].turn_away(.BadInvite, mut unsaid) }
     if d.invites[v].is_over(at) { return d.knocks[i].turn_away(.BadInvite, mut unsaid) }
-    d.let_in(d.knocks.try_remove(i)?)
+    let known = d.find(who)
+    if known is .Some(di) && d.devices[di].blocked { return d.knocks[i].turn_away(.Refused, mut unsaid) }
+    if known is .None && d.devices.len() >= DEVICES && d.devices.find_index({ o => !o.blocked }) is .None {
+        return d.knocks[i].turn_away(.Full, mut unsaid)
+    }
+    d.let_in(d.knocks.try_remove(i)?, mut unsaid)
 }
 
 /// The first of those who wait for a yes or no.
@@ -304,17 +320,23 @@ pub fn Door.invite(mut d: Door, move i: Invite) {
 /// Takes an invite back. Devices it let in stay known.
 pub fn Door.revoke(mut d: Door, secret: [u8; 32]) { d.invites.retain { v => v.secret != secret } }
 
-/// Shuts a device out, now and later.
-pub fn Door.block(mut d: Door, who: [u8; 32]) {
+/// Shuts a device out, now and later. Returns `false` if all 256 device slots already hold blocked
+/// devices, leaving existing blocked entries in place (any waiting knock for `who` is still dropped).
+pub fn Door.try_block(mut d: Door, who: [u8; 32]) -> bool {
     for k in mut d.knocks { if k.who == who { k.knock.wipe() } }
     d.knocks.retain { k => k.who != who }
     if d.find(who) is .Some(i) {
         d.devices[i].blocked = true
-        return
+        return true
     }
-    while d.devices.len() >= DEVICES { let _ = d.devices.try_remove(d.devices.find_index({ o => !o.blocked }) ?? 0) }
+    if !d.make_room() { return false }
     d.devices.push(Device { who, secret: [0; 32], blocked: true })
+    true
 }
+
+/// Shuts a device out, now and later. Existing blocked entries are never evicted when the 256-entry
+/// table is full; use `try_block` to learn whether the new entry fit.
+pub fn Door.block(mut d: Door, who: [u8; 32]) { let _ = d.try_block(who) }
 
 /// Forgets knocks that have gone quiet past `PATIENCE`, or waited past `WAIT_MOST` in total.
 pub fn Door.sweep(mut d: Door, now: u64) {

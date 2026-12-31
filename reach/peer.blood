@@ -68,6 +68,8 @@ pub struct Peer {
     priv dialled: bool
     /// Something of theirs arrived, so they have the keys and the answer was not to a recording.
     pub arrived: bool
+    /// Marked to shut down; incoming packets are ignored while any goodbye goes out.
+    priv leaving: bool = false
     priv born: u64
     priv heard: u64
     /// Since when the relay is the only way.
@@ -140,6 +142,7 @@ pub fn Peer.send(mut p: Peer, mine: Vec<std.sys.SocketAddr>, carries: bool, mut 
     if !p.arrived { return .None }
     if p.on > 0 && now >= p.paths[p.on].proved + DEAD { p.go(0, now) }
     for i in 0..p.paths.len() {
+        if p.leaving { break }
         if p.paths[i].next > now || !p.is_wanted(i) { continue }
         let q = p.paths[i].clone()
         let wait = std.num.min(TRY_FIRST << std.num.min(q.tries / 4, 6), TRY_MOST)
@@ -161,6 +164,7 @@ pub fn Peer.send(mut p: Peer, mine: Vec<std.sys.SocketAddr>, carries: bool, mut 
 
 /// When this friend next needs `send` called.
 pub fn Peer.due(p: Peer, carries: bool, now: u64) -> u64 {
+    if p.leaving && (!p.arrived || (p.on == 0 && !carries)) { return now }
     if !p.arrived { return p.born + ARRIVE }
     let at = p.heard + wire.SILENCE
     for i in 0..p.paths.len() { if p.is_wanted(i) { at = std.num.min(at, p.paths[i].next) } }
@@ -170,6 +174,7 @@ pub fn Peer.due(p: Peer, carries: bool, now: u64) -> u64 {
 
 /// Why it is over with them, if it is.
 pub fn Peer.over(p: Peer, carries: bool, now: u64) -> Option<Why> {
+    if p.leaving && (!p.arrived || (p.on == 0 && !carries)) { return .Some(.Left) }
     if !p.arrived { return if now >= p.born + ARRIVE { .Some(.NoAnswer) } else { .None } }
     if p.on == 0 && !carries && now >= p.lone + LOOK { return .Some(.NoWay) }
     if p.session.stands(now) { return .None }
@@ -200,6 +205,7 @@ priv fn Peer.probe(mut p: Peer, what: u8, mark: u64, mine: Vec<std.sys.SocketAdd
 
 /// Takes in a packet that says it is theirs. `out` then holds the answer for the same way, if there is one.
 pub fn Peer.hear(mut p: Peer, way: Way, packet: [u8], mine: Vec<std.sys.SocketAddr>, near: bool, mut out: std.bytes.Bytes, now: u64) {
+    if p.leaving { return }
     if packet[0] == wire.KIND {
         if p.session.receive(packet, now) {
             p.heard = now

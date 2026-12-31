@@ -1,0 +1,89 @@
+namespace reach
+
+test "blocking a pending peer drops it at once without emitting Joined" {
+    let host = Host.new([1; 32], [2; 32], Config { relay: RELAY })
+    seat(mut host.node.place, 0u32)
+    let inv = host.invite(Terms { one_use: false, ask_first: false })
+    let ada = Guest.new(ADA, [3; 32], inv, "Ada", 1, Config { relay: RELAY })?
+    seat(mut ada.node.place, 8u32)
+    let (knock, ans, pkt, now): (std.bytes.Bytes, std.bytes.Bytes, std.bytes.Bytes, u64) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new(), 5 * SECOND)
+    assert ada.send(mut knock, now) is .Some(_)
+    host.receive(RELAY, knock, now, 1_000)
+    assert host.node.peers.len() == 1 && !host.node.peers[0].arrived
+    assert host.send(mut ans, now) is .Some(_)
+
+    // Block before Ada's first packet arrives.
+    assert host.try_block(std.crypto.x25519_public(ADA))
+    assert host.node.peers.is_empty()
+
+    ada.receive(RELAY, ans, now)
+    assert ada.send(mut pkt, now) is .Some(_)
+    host.receive(RELAY, pkt, now, 1_000)
+    assert host.node.peers.is_empty()
+    assert !host.node.events.any({ e => e is .Joined { .. } || e is .Gone { .. } })
+}
+
+test "blocking an arrived peer on a non-carrying relay removes it at once" {
+    let host = Host.new([4; 32], [5; 32], Config { relay: RELAY })
+    seat(mut host.node.place, 0u32)
+    let inv = host.invite(Terms { one_use: false, ask_first: false })
+    let ada = Guest.new(ADA, [6; 32], inv, "Ada", 1, Config { relay: RELAY })?
+    seat(mut ada.node.place, 8u32)
+    let (buf, now): (std.bytes.Bytes, u64) = (std.bytes.Bytes.new(), 5 * SECOND)
+    for _ in 0..10 {
+        now += 100 * MS
+        while ada.send(mut buf, now) is .Some(_) { host.receive(RELAY, buf, now, 1_000) }
+        while host.send(mut buf, now) is .Some(_) { ada.receive(RELAY, buf, now) }
+    }
+    assert host.node.peers.len() == 1 && host.node.peers[0].arrived
+    host.node.place.carries = false
+    host.block(std.crypto.x25519_public(ADA))
+    assert host.node.peers.is_empty()
+    assert host.node.events.any({ e => e is .Gone { .. } })
+}
+
+test "a full blocklist never evicts an existing blocked device on block or admission" {
+    let host = Host.new([7; 32], [8; 32], Config { relay: RELAY })
+    seat(mut host.node.place, 0u32)
+    for i in 0..DEVICES {
+        let who: [u8; 32] = [10; 32]
+        who[0] = i.to_u8()
+        assert host.try_block(who)
+    }
+    let first: [u8; 32] = [10; 32]
+    first[0] = 0u8
+    assert host.door.devices.len() == DEVICES
+
+    // A 257th block reports false and keeps every existing blocked entry and the 256 cap.
+    assert !host.try_block([99; 32])
+    assert host.door.devices.len() == DEVICES
+    assert host.door.devices.any({ d => d.who == first && d.blocked })
+    // Re-blocking an already-blocked device still succeeds.
+    assert host.try_block(first)
+
+    // A new device knocking with a one-use invite is refused with Full without spending the invite or evicting.
+    let one = host.invite(Terms { one_use: true, ask_first: false })
+    let ada = Guest.new(ADA, [9; 32], one, "Ada", 1, Config { relay: RELAY })?
+    seat(mut ada.node.place, 8u32)
+    let (buf, now): (std.bytes.Bytes, u64) = (std.bytes.Bytes.new(), 5 * SECOND)
+    assert ada.send(mut buf, now) is .Some(_)
+    host.receive(RELAY, buf, now, 1_000)
+    assert host.send(mut buf, now) is .Some(_)
+    ada.receive(RELAY, buf, now)
+    assert ada.node.over == .Some(.Full)
+    assert host.door.invites.len() == 1
+    assert host.door.devices.len() == DEVICES && host.door.devices.any({ d => d.who == first && d.blocked })
+
+    // Same for an ask_first invite decided while the blocklist is full.
+    let ask = host.invite(Terms { one_use: true, ask_first: true })
+    let bob = Guest.new(BOB, [11; 32], ask, "Bob", 1, Config { relay: RELAY })?
+    seat(mut bob.node.place, 9u32)
+    assert bob.send(mut buf, now) is .Some(_)
+    host.receive(RELAY, buf, now, 1_000)
+    while host.send(mut buf, now) is .Some(_) {}
+    let bob_who = host.door.knocks[0].who
+    host.decide(bob_who, true, now)
+    assert host.node.peers.is_empty() && host.door.knocks[0].no == .Some(.Full)
+    assert host.door.invites.len() == 2
+    assert host.door.devices.any({ d => d.who == first && d.blocked })
+}
