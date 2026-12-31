@@ -8,7 +8,7 @@ priv const PLAIN_MAX: u64 = DATAGRAM - HEAD - TAG
 /// Adds the next datagram to `out`, or says there is none for now. Call it until there is none, after
 /// anything arrived or was written, and again at `due`.
 pub fn Session.send(mut s: Session, mut out: std.bytes.Bytes, now: u64) -> bool {
-    if !s.stands(now) { return false }
+    if !s.stands(now) { if s.byes > 0 { s.over() }; return false }
     if s.lost_at <= now { s.sweep(now) }
     if s.pace.flying > 0 && now.saturating_sub(s.pace.asked) >= MS + ACK_WAIT + SLACK && s.pace.ask_at() <= now { s.pto(now) }
     let may = !s.leaving && (s.probes > 0 || (s.pace.fits() && now >= s.pace.next))

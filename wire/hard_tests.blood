@@ -537,3 +537,37 @@ test "a broken acknowledgement leaves flight untouched and lets the session say 
     u.a.lose(99, u.now)
     assert u.a.pace.flying == 0
 }
+
+test "a packet carries at most one acknowledgement, and a silent session wipes its keys" {
+    let w = world(14, Weather {})
+    let id = w.a.open(false) ?? return assert false
+    let _ = w.a.write(id, b"one")
+    let out = std.bytes.Bytes.new()
+    assert w.a.send(mut out, w.now)
+    let _ = w.a.write(id, b"two")
+    out.clear()
+    w.now += MS
+    assert w.a.send(mut out, w.now)
+
+    // Two ACK frames in one packet are refused as broken.
+    let frames = std.bytes.Bytes.new()
+    for top in [0u64, 1u64] {
+        frames.push_byte(ACK)
+        frames.push_u64_le(top)
+        frames.push_u32_le(0u32)
+        frames.push_byte(1u8)
+        frames.push_u32_le(0u32)
+        frames.push_u32_le(1u32)
+    }
+    assert w.a.receive(sealed(w.b, w.b.theirs, 0, frames), w.now)
+    assert w.a.leaving
+
+    // A session that times out on silence wipes its keys on the next send or receive.
+    let s1 = world(15, Weather {})
+    s1.now += SILENCE
+    out.clear()
+    assert !s1.a.send(mut out, s1.now)
+    assert s1.a.byes == 0 && s1.a.keys.send == [0u8; 32] && s1.a.keys.recv == [0u8; 32]
+    assert !s1.b.receive(sealed(s1.a, s1.a.theirs, 0, [PING]), s1.now)
+    assert s1.b.byes == 0 && s1.b.keys.send == [0u8; 32] && s1.b.keys.recv == [0u8; 32]
+}
