@@ -41,6 +41,12 @@ priv const COOKIES: u64 = 128
 priv const PATIENCE: u64 = 15 * SECOND
 priv const REPEAT_FIRST: u64 = 500 * MS
 priv const REPEAT_MOST: u64 = 2 * SECOND
+/// Longest a single waiting knock stays in `knocks`, even if repeated.
+priv const WAIT_MOST: u64 = 300 * SECOND
+/// Shortest gap between replies to repeats of the same knock.
+priv const REPEAT_MIN: u64 = 250 * MS
+/// Cookie challenges sent in a second for repeated knocks arriving on a different link.
+priv const REPEATS: u64 = 32
 
 /// A device that was let in once, or shut out.
 pub struct Device {
@@ -62,6 +68,8 @@ pub struct Knocker {
     priv number: u32
     priv way: Way
     priv at: u64
+    priv born: u64
+    priv replied: u64 = 0
     priv no: Option<Why> = .None
 }
 
@@ -79,6 +87,7 @@ pub struct Door {
     /// Latest wall clock (seconds since 1970) seen from the host, and the monotonic `now` it came with.
     priv wall: u64 = 0
     priv wall_at: u64 = 0
+    priv repeats: Bucket = Bucket { left: REPEATS, at: 0 }
 }
 
 priv fn mac_key(host: [u8; 32]) -> [u8; 32] { derive(host, b"ligament knock") }
@@ -114,21 +123,37 @@ pub fn Door.hear(mut d: Door, way: Way, msg: [u8], now: u64, wall: u64, mut out:
     if msg.len() != KNOCK_LEN || !std.crypto.ct_eq(mac(d.mac_key, msg[..MAC_AT]), msg[MAC_AT..MAC_AT + 16]) { return .None }
     let number = std.bytes.load_u32_le(msg, 4)
     let tag = load_16(msg, MAC_AT)
+    let proven = false
+    for age in 0..2 { if std.crypto.ct_eq(cookie_mac(cookie(d.cookies, way, now, age), msg), msg[MAC_AT + 16..]) { proven = true } }
     for i in 0..d.knocks.len() {
         if d.knocks[i].mac != tag { continue }
-        d.knocks[i].at = now
-        d.knocks[i].way = way
+        if d.knocks[i].way != way && !proven {
+            // A repeat from another link must return a cookie for that link before it is answered.
+            if d.repeats.take(1, REPEATS, REPEATS, now) {
+                say(SAY_COOKIE, number, cookie(d.cookies, way, now, 0), mut out)
+            }
+            return .None
+        }
+        if d.knocks[i].replied != 0 && now.saturating_sub(d.knocks[i].replied) < REPEAT_MIN { return .None }
         if d.knocks[i].no is .None {
             let v = d.invites.find_index({ v => v.secret == d.knocks[i].invite })
             if v is .None || (v is .Some(vi) && d.invites[vi].is_over(wall)) {
-                return d.knocks[i].turn_away(.BadInvite, mut out)
+                let res = d.knocks[i].turn_away(.BadInvite, mut out)
+                d.knocks[i].replied = now
+                return res
             }
+            // Keep `way` on the original link so a copy from another link does not move the answer;
+            // a guest that moved after a relay restart gets the answer on its next repeat after `decide`.
+            d.knocks[i].at = now
+            d.knocks[i].replied = now
+            say(SAY_WAIT, number, [0; 16], mut out)
+        } else if d.knocks[i].no is .Some(why) {
+            // Do not refresh `at` once refused, so `sweep` still clears the slot after `PATIENCE`.
+            d.knocks[i].replied = now
+            say_no(why, number, mut out)
         }
-        if d.knocks[i].no is .Some(why) { say_no(why, number, mut out) } else { say(SAY_WAIT, number, [0; 16], mut out) }
         return .None
     }
-    let proven = false
-    for age in 0..2 { if std.crypto.ct_eq(cookie_mac(cookie(d.cookies, way, now, age), msg), msg[MAC_AT + 16..]) { proven = true } }
     if proven && !d.proven.take(1, WORK, WORK, now) { return .None }
     if !proven && !d.strangers.take(1, WORK, WORK, now) {
         if d.cookie_out.take(1, COOKIES, COOKIES, now) {
@@ -143,7 +168,7 @@ pub fn Door.hear(mut d: Door, way: Way, msg: [u8], now: u64, wall: u64, mut out:
     let k = Knocker {
         who: knock.who, name: tidy(hello.view_of()[25..25 + std.num.min(hello.byte(24).to_u64(), NAME)])
         knock: move knock, mac: tag, secret: [0; 32], invite: [0; 32]
-        last: std.bytes.load_u64_le(hello, 0), number, way, at: now
+        last: std.bytes.load_u64_le(hello, 0), number, way, at: now, born: now, replied: now
     }
     let proof = hello.view_of()[8..24]
     let known = d.find(k.who)
@@ -171,6 +196,7 @@ pub fn Door.hear(mut d: Door, way: Way, msg: [u8], now: u64, wall: u64, mut out:
 priv fn Knocker.turn_away(mut k: Knocker, why: Why, mut out: std.bytes.Bytes) -> Option<Knocker> {
     say_no(why, k.number, mut out)
     k.no = .Some(why)
+    k.replied = 0
     k.knock.wipe()
     .None
 }
@@ -208,7 +234,13 @@ priv fn Door.wait(mut d: Door, move k: Knocker, mut out: std.bytes.Bytes) -> Opt
         }
         return .None
     }
-    if d.knocks.len() == KNOCKS { return k.turn_away(.Full, mut out) }
+    if d.knocks.len() == KNOCKS {
+        if d.knocks.find_index({ o => o.no is .Some(_) }) is .Some(r) {
+            let _ = d.knocks.try_remove(r)
+        } else {
+            return k.turn_away(.Full, mut out)
+        }
+    }
     say(SAY_WAIT, k.number, [0; 16], mut out)
     d.knocks.push(move k)
     .None
@@ -284,10 +316,10 @@ pub fn Door.block(mut d: Door, who: [u8; 32]) {
     d.devices.push(Device { who, secret: [0; 32], blocked: true })
 }
 
-/// Forgets knocks that have waited past `PATIENCE`.
+/// Forgets knocks that have gone quiet past `PATIENCE`, or waited past `WAIT_MOST` in total.
 pub fn Door.sweep(mut d: Door, now: u64) {
-    for k in mut d.knocks { if now >= k.at + PATIENCE { k.knock.wipe() } }
-    d.knocks.retain { k => now < k.at + PATIENCE }
+    for k in mut d.knocks { if now >= k.at.saturating_add(PATIENCE) || now >= k.born.saturating_add(WAIT_MOST) { k.knock.wipe() } }
+    d.knocks.retain { k => now < k.at.saturating_add(PATIENCE) && now < k.born.saturating_add(WAIT_MOST) }
 }
 
 /// A guest's knock, and what it takes to hear the answer.

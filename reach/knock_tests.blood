@@ -1,0 +1,99 @@
+namespace reach
+
+test "refused and long-waiting knocks still expire when repeated, and refused slots yield when full" {
+    let host = Host.new([1; 32], [2; 32], Config { relay: RELAY })
+    seat(mut host.node.place, 0u32)
+    let inv = host.invite(Terms { one_use: false, ask_first: true })
+    let ada = Guest.new(ADA, [3; 32], inv, "Ada", 1, Config { relay: RELAY })?
+    seat(mut ada.node.place, 8u32)
+    let (pkt, out, now): (std.bytes.Bytes, std.bytes.Bytes, u64) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), 5 * SECOND)
+    assert ada.send(mut pkt, now) is .Some(_)
+    host.receive(RELAY, pkt, now, 1_000)
+    while host.send(mut out, now) is .Some(_) {}
+    assert host.door.knocks.len() == 1
+
+    // Refuse Ada, then repeat the same knock before and past PATIENCE.
+    let who = host.door.knocks[0].who
+    host.decide(who, false, now)
+    now += 10 * SECOND
+    host.receive(RELAY, pkt, now, 1_000)
+    assert host.send(mut out, now) is .Some(_) && out.byte(CARRY_OVER + 1) == SAY_NO + Why.Refused.code()
+    // Back-to-back repeat within REPEAT_MIN is suppressed.
+    host.receive(RELAY, pkt, now + 50 * MS, 1_000)
+    assert host.send(mut out, now + 50 * MS) is .None
+    // Past PATIENCE from the original arrival, sweep removes the refused knock despite the repeat.
+    now += 6 * SECOND
+    let _ = host.send(mut out, now)
+    assert host.door.knocks.is_empty()
+
+    // A waiting knock repeated regularly is still cleared once WAIT_MOST passes.
+    let bob = Guest.new(BOB, [4; 32], inv, "Bob", 1, Config { relay: RELAY })?
+    seat(mut bob.node.place, 9u32)
+    assert bob.send(mut pkt, now) is .Some(_)
+    let start = now
+    host.receive(RELAY, pkt, now, 1_000)
+    while now < start + WAIT_MOST {
+        now += 10 * SECOND
+        host.receive(RELAY, pkt, now, 1_000)
+        while host.send(mut out, now) is .Some(_) {}
+    }
+    assert host.door.knocks.is_empty()
+
+    // When KNOCKS is full, a refused slot is dropped to make room for a new waiting guest.
+    now += 2 * SECOND
+    for i in 0..KNOCKS {
+        let key: [u8; 32] = [30; 32]
+        key[1] = i.to_u8()
+        let seed: [u8; 32] = [40; 32]
+        seed[1] = i.to_u8()
+        let g = Guest.new(key, seed, inv, "G", 1, Config { relay: RELAY })?
+        seat(mut g.node.place, 20u32 + i.to_u32())
+        assert g.send(mut pkt, now) is .Some(_)
+        host.receive(RELAY, pkt, now, 1_000)
+    }
+    assert host.door.knocks.len() == KNOCKS
+    let first_who = host.door.knocks[0].who
+    host.decide(first_who, false, now)
+    let extra = Guest.new([55; 32], [56; 32], inv, "Extra", 1, Config { relay: RELAY })?
+    seat(mut extra.node.place, 50u32)
+    assert extra.send(mut pkt, now) is .Some(_)
+    host.receive(RELAY, pkt, now, 1_000)
+    assert host.door.knocks.len() == KNOCKS
+    assert !host.door.knocks.any({ k => k.who == first_who })
+    assert host.door.knocks.any({ k => k.who == std.crypto.x25519_public([55; 32]) })
+}
+
+test "a repeated knock from another link cannot move the answer or refresh without a cookie" {
+    let host = Host.new([6; 32], [7; 32], Config { relay: RELAY })
+    seat(mut host.node.place, 0u32)
+    let inv = host.invite(Terms { one_use: false, ask_first: true })
+    let ada = Guest.new(ADA, [8; 32], inv, "Ada", 1, Config { relay: RELAY })?
+    seat(mut ada.node.place, 8u32)
+    let (pkt, out, now): (std.bytes.Bytes, std.bytes.Bytes, u64) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), 5 * SECOND)
+    assert ada.send(mut pkt, now) is .Some(_)
+    host.receive(RELAY, pkt, now, 1_000)
+    while host.send(mut out, now) is .Some(_) {}
+    let orig_at = host.door.knocks[0].at
+
+    // Same knock arriving on link 99 without a cookie gets a cookie and does not refresh `at` or change `way`.
+    let other = pkt.clone()
+    other.set(1, 99u8)
+    now += 2 * SECOND
+    host.receive(RELAY, other, now, 1_000)
+    assert host.door.knocks[0].at == orig_at && host.door.knocks[0].way.link == 8u32
+    assert host.send(mut out, now) is .Some(_)
+    assert std.bytes.load_u32_le(out, 1) == 99u32 && out.byte(CARRY_OVER + 1) == SAY_COOKIE
+
+    // Even after returning a valid cookie for link 99, the answer still goes to the original link 8.
+    let ck = load_16(out, CARRY_OVER + 8)
+    let cm = cookie_mac(ck, other.view_of()[CARRY_OVER..])
+    for j in 0..16 { other.set(CARRY_OVER + MAC_AT + 16 + j, cm[j]) }
+    host.receive(RELAY, other, now, 1_000)
+    assert host.door.knocks[0].at == now && host.door.knocks[0].way.link == 8u32
+    while host.send(mut out, now) is .Some(_) {}
+
+    let who = host.door.knocks[0].who
+    host.decide(who, true, now)
+    assert host.send(mut out, now) is .Some(_)
+    assert std.bytes.load_u32_le(out, 1) == 8u32 && out.byte(CARRY_OVER) == ANSWER
+}
