@@ -24,7 +24,7 @@ pub struct Live {
 /// because `Live` opens an IPv4 UDP socket.
 pub fn resolve_relay(text: str) -> Option<std.sys.SocketAddr> needs { std.sys.Dns } {
     if (try std.sys.SocketAddr.parse(text)).ok() is .Some(a) {
-        return if a.is_v4() && a.port() > 0 { .Some(a) } else { .None }
+        return if is_worth(a, true) { .Some(a) } else { .None }
     }
     let colon = (try text.rfind(":")).ok() ?? return .None
     let host = text[..colon]
@@ -35,13 +35,13 @@ pub fn resolve_relay(text: str) -> Option<std.sys.SocketAddr> needs { std.sys.Dn
     let name = host.clone()
     let ips = std.sys.Dns.resolve(name) ?? return .None
     let addrs = std.sys.SocketAddr.from_dns(ips, port.to_u16()) ?? return .None
-    for a in addrs { if a.is_v4() { return .Some(a) } }
+    for a in addrs { if is_worth(a, true) { return .Some(a) } }
     .None
 }
 
 /// Opens the socket. With the relay on this machine it is one that only this machine can reach.
 pub fn Live.open(relay: std.sys.SocketAddr, move tunnel: Tunnel) -> Live needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    if !relay.is_v4() || relay.port() == 0 {
+    if !is_worth(relay, true) {
         if tunnel.listener is .Some(fd) { close(fd) }
         fail std.sys.io(.Invalid, relay.text())
     }
@@ -83,8 +83,10 @@ pub fn Live.near(l: Live, relay: std.sys.SocketAddr) -> Vec<std.sys.SocketAddr> 
     let fd = std.os.from_raw(l.udp)
     let port = std.sys.Net.local_port(fd) ?? 0u16
     let _ = std.os.into_raw(move fd)
+    // `Live.open` binds only to 127.0.0.1 for a local relay, so LAN addresses cannot reach it.
+    if is_near(relay) { return if port != 0 { [std.sys.SocketAddr.localhost(port)] } else { [] } }
     let ips = std.sys.Net.local_addrs() ?? []
-    [std.sys.SocketAddr.v4(ip, port) for ip in ips if is_worth(std.sys.SocketAddr.v4(ip, port), is_near(relay))]
+    [std.sys.SocketAddr.v4(ip, port) for ip in ips if is_worth(std.sys.SocketAddr.v4(ip, port), false)]
 }
 
 /// Hands over what arrived.
@@ -120,10 +122,18 @@ pub fn Live.wait(mut l: Live, due: u64) needs { std.sys.Poll, std.sys.Clock } fa
     let now = std.sys.Clock.now()
     let left = if l.tunnel.more || due <= now { 0 } else { due - now }
     if std.os.windows() && left > 0 {
-        if left > 2 * COARSE { left -= COARSE } else {
-            if std.sys.Poll.wait(mut l.poll, mut l.ready, .Some(0))? > 0 { return }
-            std.sys.Clock.sleep(std.time.nanos(std.num.min(left, NAP)))
-            left = 0
+        let first = if left > 2 * COARSE { left - COARSE } else { 0 }
+        if std.sys.Poll.wait(mut l.poll, mut l.ready, .Some(first))? > 0 { return }
+        loop {
+            let at = std.sys.Clock.now()
+            if due <= at { return }
+            let rem = due - at
+            if rem > 2 * COARSE {
+                if std.sys.Poll.wait(mut l.poll, mut l.ready, .Some(rem - COARSE))? > 0 { return }
+            } else {
+                std.sys.Clock.sleep(std.time.nanos(std.num.min(rem, NAP)))
+                if std.sys.Poll.wait(mut l.poll, mut l.ready, .Some(0))? > 0 { return }
+            }
         }
     }
     let _ = std.sys.Poll.wait(mut l.poll, mut l.ready, .Some(left))?

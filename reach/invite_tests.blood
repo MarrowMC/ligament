@@ -66,10 +66,14 @@ test "a relay address may be a hostname or an IPv4 address, and always needs a p
     provide { std.sys.Dns.Memory } {
         std.sys.DnsTable.set("relay.marrowmc.com", ["2001:db8::1", "192.0.2.10"])
         std.sys.DnsTable.set("v6only.marrowmc.com", ["2001:db8::2"])
+        std.sys.DnsTable.set("badv4.marrowmc.com", ["0.0.0.0", "224.0.0.1", "255.255.255.255"])
+        std.sys.DnsTable.set("mixed.marrowmc.com", ["0.0.0.0", "192.0.2.10"])
         let want = std.sys.SocketAddr.parse("192.0.2.10:443")?
         assert resolve_relay("relay.marrowmc.com:443") == .Some(want)
         assert resolve_relay("192.0.2.10:443") == .Some(want)
-        for bad in ["", "relay.marrowmc.com", ":443", "relay.marrowmc.com:0", "relay.marrowmc.com:65536", "relay.marrowmc.com:abc", "192.0.2.10:0", "[::1]:443", "v6only.marrowmc.com:443", "missing.marrowmc.com:443", "a:b:443", "[relay.marrowmc.com]:443", "héllo.example:443"] {
+        assert resolve_relay("mixed.marrowmc.com:443") == .Some(want)
+        assert resolve_relay("127.0.0.1:443") == .Some(std.sys.SocketAddr.localhost(443u16))
+        for bad in ["", "relay.marrowmc.com", ":443", "relay.marrowmc.com:0", "relay.marrowmc.com:65536", "relay.marrowmc.com:abc", "192.0.2.10:0", "[::1]:443", "v6only.marrowmc.com:443", "missing.marrowmc.com:443", "a:b:443", "[relay.marrowmc.com]:443", "héllo.example:443", "0.0.0.0:443", "0.1.2.3:443", "224.0.0.1:443", "240.0.0.1:443", "255.255.255.255:443", "badv4.marrowmc.com:443"] {
             assert resolve_relay(bad) is .None
         }
     }
@@ -79,5 +83,112 @@ test "live refuses an IPv6 or port-zero relay instead of dropping every packet" 
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
         assert (try Live.open(std.sys.SocketAddr.localhost_v6(443u16), Tunnel.to_game(25_565u16))).is_err()
         assert (try Live.open(std.sys.SocketAddr.localhost(0u16), Tunnel.to_game(25_565u16))).is_err()
+        assert (try Live.open(std.sys.SocketAddr.unspecified(443u16), Tunnel.to_game(25_565u16))).is_err()
+        assert (try Live.open(std.sys.SocketAddr.parse("224.0.0.1:443")?, Tunnel.to_game(25_565u16))).is_err()
+        assert (try Live.open(std.sys.SocketAddr.parse("255.255.255.255:443")?, Tunnel.to_game(25_565u16))).is_err()
+    }
+}
+
+test "live near advertises only loopback for a local relay, and wait reaches due" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let relay = std.sys.SocketAddr.localhost(4433u16)
+        let l = Live.open(relay, Tunnel.to_game(25_565u16))?
+        let near = l.near(relay)
+        assert near.len() == 1
+        assert near[0].ip() == std.sys.SocketAddr.localhost(0u16).ip() && near[0].port() != 0u16
+
+        let start = std.sys.Clock.now()
+        let due = start + 10 * MS
+        l.wait(due)?
+        assert std.sys.Clock.now() >= due
+        l.close()
+    }
+}
+
+test "tunnel for_game falls back on a busy port and live pump reaps before greeting" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let first = Tunnel.for_game(0u16)?
+        assert first.port != 0u16
+        let second = Tunnel.for_game(first.port)?
+        assert second.port != 0u16 && second.port != first.port
+        if second.listener is .Some(fd) { close(fd) }
+
+        // Put a peer at PIPES with one already-finished pipe, connect a new client, and pump once.
+        let host = Host.new([1; 32], [2; 32], Config { relay: RELAY })
+        seat(mut host.node.place, 0u32)
+        let link = host.invite(Terms { one_use: false, ask_first: false })
+        let guest = Guest.new(ADA, [3; 32], link, "Ada", 1, Config { relay: RELAY })?
+        seat(mut guest.node.place, 8u32)
+        let (buf, now): (std.bytes.Bytes, u64) = (std.bytes.Bytes.new(), 5 * SECOND)
+        for _ in 0..10 {
+            now += 100 * MS
+            while guest.send(mut buf, now) is .Some(_) { host.receive(RELAY, buf, now, 1_000) }
+            while host.send(mut buf, now) is .Some(_) { guest.receive(RELAY, buf, now) }
+        }
+        assert guest.node.peers.len() == 1 && guest.node.peers[0].arrived
+        let port = first.port
+        let l = Live.open(std.sys.SocketAddr.localhost(4433u16), move first)?
+        let clients: Vec<i32> = []
+        for _ in 0..PIPES {
+            clients.push(std.os.into_raw(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?))
+        }
+
+        l.pump(mut guest.node)
+        assert l.tunnel.pipes.len() == PIPES
+        let dead_token = l.tunnel.pipes[0].token
+        // Mark the first pipe finished on both sides so flow retires it in the same pump.
+        l.tunnel.pipes[0].read_all = true
+        l.tunnel.pipes[0].gave_all = true
+        let extra = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        l.pump(mut guest.node)
+        assert l.tunnel.pipes.len() == PIPES
+        assert !l.tunnel.pipes.any({ p => p.token == dead_token })
+        std.sys.Net.close_quiet(move extra)
+        for c in clients { close(c) }
+        l.close()
+    }
+}
+
+priv layer DenyListenNet(fail_local_port: bool): std.sys.Net {
+    fn socket(_f: std.sys.IpFamily, _k: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
+    fn listen(addr: std.sys.SocketAddr, _o: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
+        if fail_local_port { return std.os.from_raw(77) }
+        fail std.sys.io(.Denied, addr.text())
+    }
+    fn accept(_l: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
+    fn accept_nonblocking(_l: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
+    fn connect(_a: std.sys.SocketAddr, _t: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
+    fn connect_start(_a: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
+    fn connect_finish(_f: std.os.Fd) fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
+    fn set_nonblocking(_f: std.os.Fd, _on: bool) fails { std.sys.IoError } { () }
+    fn local_port(_f: std.os.Fd) -> u16 fails { std.sys.IoError } { fail std.sys.io(.Invalid, "local_port") }
+    fn send(_f: std.os.Fd, _b: [u8]) fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
+    fn send_from(_f: std.os.Fd, _tx: std.bytes.Bytes, _from: u64) -> u64 fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
+    fn send_vectored2(_f: std.os.Fd, _a: [u8], _b: [u8]) -> u64 fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
+    fn try_sendfile_os(_f: std.os.Fd, _file: std.sys.NativeFileFd, _off: u64, _len: u64) -> Option<u64> fails { std.sys.IoError } { .None }
+    fn native_fd(_f: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+    fn recv_upto(_f: std.os.Fd, mut _into: std.bytes.Bytes, _max: u64) -> u64 fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
+    fn readable(_f: std.os.Fd) -> u64 fails { std.sys.IoError } { 0 }
+    fn shutdown_write(_f: std.os.Fd) fails { std.sys.IoError } { () }
+    fn bind(_f: std.os.Fd, _a: std.sys.SocketAddr) fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
+    fn send_to(_f: std.os.Fd, _a: std.sys.SocketAddr, _b: [u8]) -> u64 fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
+    fn recv_from(_f: std.os.Fd, mut _into: std.bytes.Bytes, _max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
+    fn local_addrs() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError } { [] }
+    fn join_multicast_v4(_f: std.os.Fd, _m: std.sys.Ipv4Addr, _i: std.sys.Ipv4Addr) fails { std.sys.IoError } { () }
+    fn set_mark(_f: std.os.Fd, _m: u32) fails { std.sys.IoError } { () }
+    fn set_broadcast(_f: std.os.Fd, _on: bool) fails { std.sys.IoError } { () }
+    fn set_v6_only(_f: std.os.Fd, _on: bool) fails { std.sys.IoError } { () }
+    fn connect_fd(_f: std.os.Fd, _a: std.sys.SocketAddr) fails { std.sys.IoError } { () }
+    fn close(move f: std.os.Fd) fails { std.sys.IoError } { let _ = std.os.into_raw(move f) }
+}
+
+test "tunnel for_game propagates non-EADDRINUSE listen errors and local_port errors" {
+    provide { DenyListenNet(false) } {
+        let r = try Tunnel.for_game(80u16)
+        assert r is .Err(std.sys.IoError { kind: .Denied, .. })
+    }
+    provide { DenyListenNet(true) } {
+        let r = try Tunnel.for_game(25_565u16)
+        assert r is .Err(std.sys.IoError { kind: .Invalid, .. })
     }
 }

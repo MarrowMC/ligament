@@ -48,12 +48,27 @@ pub struct Tunnel {
 /// For a host: friends come out at a world that was opened on this port.
 pub fn Tunnel.to_game(port: u16) -> Tunnel { Tunnel { game: .Some(std.sys.SocketAddr.localhost(port)), piece: std.bytes.Bytes.with_capacity(CHUNK) } }
 
-/// For a guest: a port on this machine only, `port` if it is free.
+priv fn is_addr_in_use(e: std.sys.IoError) -> bool {
+    e.kind is .Other { code } && code == std.os.EADDRINUSE
+}
+
+/// For a guest: a port on this machine only, `port` if it is free. Only an address-in-use error
+/// falls back to an ephemeral port; other listen or `local_port` errors are returned.
 pub fn Tunnel.for_game(port: u16) -> Tunnel needs { std.sys.Net } fails { std.sys.IoError } {
-    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {}) ?? std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
-    let got = std.sys.Net.local_port(fd) ?? port
+    let fd = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})? } catch {
+        e => {
+            if port == 0 || !is_addr_in_use(e) { fail e }
+            std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+        }
+    }
     let raw = std.os.into_raw(move fd)
-    try { set_nonblocking(raw)? } catch { e => { close(raw); fail e } }
+    let got = try {
+        let f = std.os.from_raw(raw)
+        defer { let _ = std.os.into_raw(move f) }
+        let p = std.sys.Net.local_port(f)?
+        std.sys.Net.set_nonblocking(f, true)?
+        p
+    } catch { e => { close(raw); fail e } }
     Tunnel { listener: .Some(raw), port: got, piece: std.bytes.Bytes.with_capacity(CHUNK) }
 }
 
@@ -69,8 +84,16 @@ pub fn Live.pump(mut l: Live, mut n: Node) needs { std.sys.Net, std.sys.Poll } {
         }
     }
     l.ready.clear()
+    // Retire finished or broken pipes before greeting so freed slots count toward `PIPES`.
+    l.flow_from(mut n, 0)
+    let had = l.tunnel.pipes.len()
     for k in 0..n.peers.len() { if n.peers[k].arrived { l.greet(mut n.peers[k], n.config.talks) } }
-    let i: u64 = 0
+    l.flow_from(mut n, had)
+}
+
+/// Flows and watches pipes starting at `from`, removing any that finished or broke.
+priv fn Live.flow_from(mut l: Live, mut n: Node, from: u64) needs { std.sys.Net, std.sys.Poll } {
+    let i = from
     while i < l.tunnel.pipes.len() {
         let peer = l.tunnel.pipes[i].peer
         let k = n.peers.find_index({ p => p.number == peer })
