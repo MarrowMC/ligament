@@ -138,7 +138,10 @@ pub fn Dice.roll(mut d: Dice) -> [u8; 32] {
     let seed = load_32(d.seed, 0)
     let next = derive(seed, b"next")
     let _ = std.slice.copy_bytes(mut d.seed.slice_mut(0, 32), next)
-    derive(seed, b"roll")
+    let out = derive(seed, b"roll")
+    std.mem.volatile_zero(mut seed)
+    std.mem.volatile_zero(mut next)
+    out
 }
 
 /// Never 0, which stands for nobody.
