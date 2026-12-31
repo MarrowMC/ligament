@@ -108,7 +108,17 @@ priv fn Table.talk(mut t: Table, fd: std.os.Fd, world: std.os.Fd) needs { std.sy
 
     // Five at once is more than a game needs.
     let more = [std.os.into_raw(std.sys.Net.connect(std.sys.SocketAddr.localhost(t.at_guest.tunnel.port), .None)?) for _ in 0..4]
-    for _ in 0..100 { t.turn(fd)?; std.sys.Clock.sleep(std.time.millis(1)) }
+    let settle = std.sys.Clock.now() + 100 * reach.MS
+    t.until(fd, { t => t.at_guest.tunnel.pipes.len() >= reach.PIPES })?
+    for _ in 0..8 {
+        t.turn(fd)?
+        assert t.at_guest.tunnel.pipes.len() <= reach.PIPES
+    }
+    while std.sys.Clock.now() < settle {
+        t.turn(fd)?
+        assert t.at_guest.tunnel.pipes.len() <= reach.PIPES
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
     assert t.at_guest.tunnel.pipes.len() == reach.PIPES
     for raw in more { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
     t.shut(fd, world, reach.PIPES - 1)?
@@ -152,10 +162,18 @@ priv fn Table.flood(mut t: Table, fd: std.os.Fd, world: std.os.Fd) needs { std.s
     assert ids.len() == 20
     let odd = t.host.node.peers[0].session.open(false) ?? 0u16
     let _ = t.host.node.peers[0].session.write(odd, b"!")
-    for _ in 0..200 {
+    let from = std.sys.Clock.now()
+    let settle = from + 200 * reach.MS
+    loop {
         t.turn(fd)?
         assert t.at_host.tunnel.pipes.len() <= reach.PIPES
-        std.sys.Clock.sleep(std.time.millis(1))
+        let closed: u64 = 0
+        for id in ids { if t.guest.node.peers[0].session.flow(id) is .Gone { closed += 1 } }
+        let ready = closed >= 20 - reach.PIPES && t.host.node.peers[0].session.flow(odd) is .Gone
+        let now = std.sys.Clock.now()
+        if ready && now >= settle { break }
+        assert now < from + 10 * reach.SECOND
+        if ready { std.sys.Clock.sleep(std.time.millis(1)) }
     }
     let gone: u64 = 0
     for id in ids {
