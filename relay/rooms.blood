@@ -9,10 +9,14 @@ namespace relay
 /// play, and one more link lets a friend whose address changed in before the old one is forgotten.
 priv const ROOMS: u64 = 16_384
 priv const LINKS: u64 = 8
+/// Links one address may hold in the same room at once, leaving a spare for a port change.
+priv const EACH_ROOM: u64 = 2
 priv const EACH: u64 = 64
 priv const SOURCES: u64 = 65_536
 /// Without a word for this long, a room or a link is gone. Both speak every 15 seconds.
 priv const QUIET: u64 = 50 * reach.SECOND
+/// How long a new link waits for the host's first packet before it may be reused.
+priv const PENDING_QUIET: u64 = 15 * reach.SECOND
 priv const SWEEP: u64 = 5 * reach.SECOND
 /// New rooms and links an address may ask for in a second, and at once. A new room costs a DH.
 priv const TRIES: u64 = 2
@@ -28,7 +32,12 @@ priv const WHISPER_MOST: u64 = 16_384
     pub rate: u64 = 2_000_000
 }
 
-@derive(Copy) priv struct Link { priv guest: std.sys.SocketAddr, priv at: u64, priv bucket: reach.Bucket }
+@derive(Copy) priv struct Link { priv guest: std.sys.SocketAddr, priv at: u64, priv host_at: u64 = 0, priv bucket: reach.Bucket }
+
+priv fn Link.alive(l: Link, now: u64) -> bool {
+    if l.host_at == 0 { return now < l.at.saturating_add(PENDING_QUIET) }
+    now < l.at.saturating_add(QUIET) && now < l.host_at.saturating_add(QUIET)
+}
 
 priv struct Room { priv name: Name, priv host: std.sys.SocketAddr, priv key: [u8; 32], priv at: u64, priv links: Vec<Link> }
 
@@ -85,12 +94,16 @@ pub fn Relay.receive(mut r: Relay, from: std.sys.SocketAddr, datagram: [u8], now
 priv fn Relay.carry(mut r: Relay, from: std.sys.SocketAddr, datagram: [u8], now: u64, mut out: std.bytes.Bytes) -> Then {
     let number = std.bytes.load_u32_le(datagram, 1)
     let (at, i) = (number.to_u64() / LINKS, number.to_u64() % LINKS)
-    if at > 0 && at <= r.rooms.len() && i < r.rooms[at - 1].links.len() && now < r.rooms[at - 1].links[i].at + QUIET {
+    if at > 0 && at <= r.rooms.len() && i < r.rooms[at - 1].links.len() && r.rooms[at - 1].links[i].alive(now) {
         let (host, guest) = (r.rooms[at - 1].host, r.rooms[at - 1].links[i].guest)
         if from == host || from == guest {
-            if from == guest { r.rooms[at - 1].links[i].at = now }
             let (rate, most) = r.pace()
             if !r.rooms[at - 1].links[i].bucket.take(datagram.len(), rate, most, now) { return .Nothing }
+            if from == host {
+                r.rooms[at - 1].links[i].host_at = std.num.max(now, 1)
+            } else if r.rooms[at - 1].links[i].host_at > 0 {
+                r.rooms[at - 1].links[i].at = now
+            }
             return .Pass(if from == host { guest } else { host })
         }
     }
@@ -143,14 +156,16 @@ priv fn Relay.ask(mut r: Relay, from: std.sys.SocketAddr, ask: [u8], now: u64, m
         return .Answer
     }
     let at = r.names.get_cloned(Name { id: reach.load_16(ask, 1) }) ?? return refuse(given, .NotHosting, mut out)
-    let free = r.rooms[at].links.len()
+    let who = source(from)
+    let (free, same): (u64, u64) = (r.rooms[at].links.len(), 0)
     for i in 0..r.rooms[at].links.len() {
         let l = r.rooms[at].links[i]
+        if !l.alive(now) { free = i; continue }
         // The answer was lost, and they ask again.
-        if l.guest == from && now < l.at + QUIET { return r.give(given, from, ((at + 1) * LINKS + i).to_u32(), mut out) }
-        if now >= l.at + QUIET { free = i }
+        if l.guest == from { return r.give(given, from, ((at + 1) * LINKS + i).to_u32(), mut out) }
+        if source(l.guest) == who { same += 1 }
     }
-    if free == LINKS || !r.may(from, now) { return refuse(given, .Full, mut out) }
+    if free == LINKS || same >= EACH_ROOM || !r.may(from, now) { return refuse(given, .Full, mut out) }
     let (_, most) = r.pace()
     let link = Link { guest: from, at: now, bucket: reach.Bucket.full(most, now) }
     if free == r.rooms[at].links.len() { r.rooms[at].links.push(move link) } else { r.rooms[at].links[free] = move link }
@@ -230,7 +245,7 @@ pub fn Relay.sweep(mut r: Relay, now: u64) {
         r.took(r.rooms[at].host)
         for i in 0..r.rooms[at].links.len() {
             let l = r.rooms[at].links[i]
-            if now < l.at + QUIET { r.took(l.guest) }
+            if l.alive(now) { r.took(l.guest) }
         }
     }
 }
