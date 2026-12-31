@@ -35,6 +35,8 @@ priv const DEVICES: u64 = 256
 priv const KNOCKS: u64 = 8
 /// Knocks that may cost a DH in a second, without a cookie and as many again with one.
 priv const WORK: u64 = 16
+/// Cookie replies sent in a second once the unproved knock bucket is empty.
+priv const COOKIES: u64 = 128
 /// Whoever waits repeats the knock, every two seconds in the end. After this long without, they have gone.
 priv const PATIENCE: u64 = 15 * SECOND
 priv const REPEAT_FIRST: u64 = 500 * MS
@@ -73,6 +75,7 @@ pub struct Door {
     pub knocks: Vec<Knocker> = []
     priv strangers: Bucket
     priv proven: Bucket
+    priv cookie_out: Bucket = Bucket { left: COOKIES, at: 0 }
     /// Latest wall clock (seconds since 1970) seen from the host, and the monotonic `now` it came with.
     priv wall: u64 = 0
     priv wall_at: u64 = 0
@@ -128,7 +131,9 @@ pub fn Door.hear(mut d: Door, way: Way, msg: [u8], now: u64, wall: u64, mut out:
     for age in 0..2 { if std.crypto.ct_eq(cookie_mac(cookie(d.cookies, way, now, age), msg), msg[MAC_AT + 16..]) { proven = true } }
     if proven && !d.proven.take(1, WORK, WORK, now) { return .None }
     if !proven && !d.strangers.take(1, WORK, WORK, now) {
-        say(SAY_COOKIE, number, cookie(d.cookies, way, now, 0), mut out)
+        if d.cookie_out.take(1, COOKIES, COOKIES, now) {
+            say(SAY_COOKIE, number, cookie(d.cookies, way, now, 0), mut out)
+        }
         return .None
     }
 
