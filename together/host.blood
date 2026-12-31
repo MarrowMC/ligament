@@ -31,7 +31,7 @@ pub struct Host {
 
 /// Tells everybody how the world is. `.Coming` is for when the game starts or starts again.
 pub fn Host.turn(mut h: Host, world: World) {
-    if world is .Open { h.opened += 1 }
+    if world is .Open && !(h.world is .Open) { h.opened += 1 }
     h.world = world
 }
 
@@ -41,7 +41,7 @@ pub fn Host.turn(mut h: Host, world: World) {
 /// made of. False if it does not come next or cannot be made, as for an older Minecraft: that takes a
 /// pack of its own.
 pub fn Host.publish(mut h: Host, move p: Pack, c: Change) -> bool {
-    if p.owner != h.pack.owner || p.id != h.pack.id || h.pack.revision == std.u64.MAX || p.revision != h.pack.revision + 1 || p.before != h.pack.hash || c.hash != p.hash || !c.is_possible() { return false }
+    if p.owner != h.pack.owner || p.id != h.pack.id || h.pack.revision == std.u64.MAX || p.revision != h.pack.revision + 1 || p.before != h.pack.hash || rank(p.game, h.pack.game) is .Less || c.hash != p.hash || !c.is_possible() { return false }
     h.pack = move p
     if h.world is .Open && c.restarts { h.world = .Coming }
     // One that was taken and then left out after all has its answer too.
