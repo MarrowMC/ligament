@@ -20,9 +20,32 @@ priv struct List { priv name: str = "", priv game: str = "", priv mods: Vec<toge
 
 priv struct Entry { priv id: str, priv version: str, priv side: str, priv layers: Vec<together.Layer> = [] }
 
-/// What the registry adds for each system later does not count, so a mod needs one that does.
+priv const SHOWN_MAX: u64 = 120
+
+/// Identity of the pack already being hosted, so a mid-run publish never writes to another pack's file.
+@derive(Copy, Eq) priv struct PackId { priv owner: [u8; 32], priv id: [u8; 16] }
+
+/// Not what steers a terminal, begins a line, turns text around or cannot be seen.
+priv fn is_shown(c: u32) -> bool {
+    !(c < 32 || (c >= 127 && c < 160) || c == 0x61c || c == 0x200b || c == 0x200e || c == 0x200f
+        || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff)
+}
+
+/// Strips control and invisible formatting characters and caps length before echoing untrusted text.
+priv fn clean_text(text: str, max: u64) -> str {
+    let (out, n): (str, u64) = ("", 0)
+    for c in text.chars() {
+        if !is_shown(c) { continue }
+        if n == max { out.push("..."); break }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+/// Every mod in the registry requires a `code` layer; `clot-*` and asset layers alone do not count.
 priv fn Entry.done(e: Entry) -> together.Mod fails { NoPack } {
-    if !e.layers.any({ l => !l.kind.starts_with("clot-") }) { fail NoPack { why: "${e.id} has no layer of kind code" } }
+    if !e.layers.any({ l => l.kind == "code" }) { fail NoPack { why: "${clean_text(e.id, 64)} has no layer of kind code" } }
     together.Mod.new(e.id, e.version, e.side, e.layers)
 }
 
@@ -36,7 +59,7 @@ priv fn List.read(text: str) -> List fails { NoPack } {
         n += 1
         let w = std.text.split_whitespace(line)
         if w.is_empty() || w[0].starts_with("#") { continue }
-        let bad = NoPack { why: "line $n is not understood: ${line.trim()}" }
+        let bad = NoPack { why: "line $n is not understood: ${clean_text(line.trim(), SHOWN_MAX)}" }
         if w[0] == "name" && w.len() > 1 {
             l.name = std.text.join(w.view_of()[1..].to_vec(), " ")
         } else if w[0] == "game" && w.len() == 2 {
@@ -44,9 +67,9 @@ priv fn List.read(text: str) -> List fails { NoPack } {
         } else if w[0] == "mod" && w.len() == 4 && (w[3] == "both" || w[3] == "client" || w[3] == "server") {
             if open.take() is .Some(e) { l.mods.push(e.done()?) }
             open = .Some(Entry { id: w[1].clone(), version: w[2].clone(), side: w[3].clone() })
-        } else if w[0] == "layer" && w.len() == 4 && is_sum(w[2]) {
+        } else if w[0] == "layer" && w.len() == 4 && is_sum(std.text.ascii_lower_str(w[2])) {
             let e = open.take() ?? fail bad
-            e.layers.push(together.Layer { kind: w[1].clone(), blake3: w[2].clone(), size: std.num.parse_u64(w[3]) ?? fail bad })
+            e.layers.push(together.Layer { kind: w[1].clone(), blake3: std.text.ascii_lower_str(w[2]), size: std.num.parse_u64(w[3]) ?? fail bad })
             open = .Some(move e)
         } else {
             fail bad
@@ -58,14 +81,36 @@ priv fn List.read(text: str) -> List fails { NoPack } {
 
 /// What was signed before, or a new key.
 pub fn Signer.open(list: str) -> Signer needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, NoPack } {
+    open_signer(list, true)?
+}
+
+/// Opens an existing `.signed` file, creating a new key only when `allow_new` is true.
+priv fn open_signer(list: str, allow_new: bool) -> Signer needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, NoPack } {
     let kept = "$list.signed"
-    let .Some(b) = read_secret(kept, 32 + together.PACK_MAX)? else { return Signer { list: list.clone(), key: seed()? } }
+    let .Some(b) = read_secret(kept, 32 + together.PACK_MAX)? else {
+        if allow_new { return Signer { list: list.clone(), key: seed()? } }
+        fail NoPack { why: "$kept is missing. Put it back from a copy: without it your friends cannot follow this pack any more" }
+    }
     let broken = "$kept is not whole. Put it back from a copy: without it your friends cannot follow this pack any more"
     if b.len() < 32 { fail NoPack { why: broken } }
     let last = together.Pack.read(b.view_of()[32..]) ?? fail NoPack { why: broken }
     let key = reach.load_32(b, 0)
     if std.crypto.ed25519_public(key) != last.owner { fail NoPack { why: broken } }
     Signer { list: list.clone(), key, last: .Some(move last) }
+}
+
+/// Signs the list, requiring an existing `.signed` matching `expect` when already hosting.
+priv fn sign_next(list: str, expect: Option<PackId>) -> (together.Pack, bool) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, NoPack } {
+    let s = if expect is .None { Signer.open(list)? } else { open_signer(list, false)? }
+    if expect is .Some(want) {
+        let .Some(last) = s.last else { fail NoPack { why: "$list.signed does not match the pack being hosted" } }
+        if last.owner != want.owner || last.id != want.id {
+            fail NoPack { why: "$list.signed belongs to a different pack; put the original back before publishing" }
+        }
+    }
+    let new = s.next()?
+    let p = (s.last ?? fail NoPack { why: "$list.signed has no pack" }).clone()
+    (move p, new)
 }
 
 /// Signs the list as it is now, and keeps that. False if it still says what it said.
@@ -112,5 +157,53 @@ test "a list that changed is the next revision of the same pack, and one that di
     assert second.id == first.id && second.revision == 2 && second.before == first.hash && second.mods.len() == 3
     for bad in ["${LIST}mod jei 2 both\nlayer code $SUM 1", LIST.replace("26.4.1", "26.3"), LIST.replace("game 26.4.1", "")] {
         assert (try s.sign(List.read(bad)?, [2; 16])).is_err()
+    }
+}
+test "list diagnostics strip control characters, bound length, accept uppercase hex and require code layer" {
+    let upper = "3818A1996BD5DB5663357CBC68305FDB6B26AF0777BBD29A9F78238D2F1995DB"
+    let l = List.read("name P\ngame 26.4.1\nmod jei 1.0.0 both\nlayer code $upper 12\n")?
+    assert l.mods[0] == together.Mod.new("jei", "1.0.0", "both", [together.Layer { kind: "code", blake3: SUM, size: 12 }])
+
+    let assets_only = try { let _ = List.read("name P\ngame 26.4.1\nmod art 1 both\nlayer assets $SUM 1\n")?; "" } catch { NoPack { why: w } => w }
+    assert assets_only == "art has no layer of kind code"
+
+    let esc = try { let _ = List.read("bad \x1b[2J\x1b[31mINJECTED\x1b[0m\u{202e}\n")?; "" } catch { NoPack { why: w } => w }
+    assert !esc.contains("\x1b") && !esc.contains("\u{202e}") && esc.contains("INJECTED")
+
+    let esc_id = try { let _ = List.read("mod a\x1b[2Jb 1 both\n")?; "" } catch { NoPack { why: w } => w }
+    assert !esc_id.contains("\x1b") && esc_id.starts_with("a[2Jb has no layer of kind code")
+
+    let long = try { let _ = List.read("bad ${"x".repeat(400)}\n")?; "" } catch { NoPack { why: w } => w }
+    assert long.len() < 200 && long.ends_with("...")
+}
+
+test "reopening a missing or swapped .signed file mid-run never re-keys or writes" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        std.sys.write_text("pack.txt", LIST)?
+        let missing: Option<Signer> = try open_signer("pack.txt", false)
+        assert missing is .None
+        assert !(std.sys.Fs.exists("pack.txt.signed") ?? true)
+
+        let s = Signer.open("pack.txt")?
+        assert s.next()?
+        let first = (s.last ?? fail NoPack { why: "" }).clone()
+        assert std.sys.Fs.exists("pack.txt.signed") ?? false
+
+        // Deleting .signed while running fails instead of generating a new key.
+        std.sys.Fs.remove("pack.txt.signed")?
+        let missing: Option<Signer> = try open_signer("pack.txt", false)
+        assert missing is .None
+        assert !(std.sys.Fs.exists("pack.txt.signed") ?? true)
+
+        // Swapping in a different pack's .signed file is refused before bumping it.
+        let other = Signer.open("pack.txt")?
+        assert other.next()?
+        let before = std.sys.Fs.read_regular_bounded("pack.txt.signed", 32 + together.PACK_MAX)?
+        std.sys.write_text("pack.txt", "${LIST}mod zoom 1 client\nlayer code $SUM 1\n")?
+        let guard = PackId { owner: first.owner, id: first.id }
+        let swapped: Option<(together.Pack, bool)> = try sign_next("pack.txt", .Some(guard))
+        assert swapped is .None
+        let after = std.sys.Fs.read_regular_bounded("pack.txt.signed", 32 + together.PACK_MAX)?
+        assert before.view_of() == after.view_of()
     }
 }
