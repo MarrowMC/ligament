@@ -200,6 +200,7 @@ pub fn Host.invite(mut h: Host, terms: Terms) -> Invite {
 
 /// `wall` is seconds since 1970, for invites that end.
 pub fn Host.receive(mut h: Host, from: std.sys.SocketAddr, datagram: [u8], now: u64, wall: u64) {
+    note_wall(mut h.door, now, wall)
     let way = h.node.receive(from, datagram, now) ?? return
     let msg: [u8] = datagram[CARRY_OVER..]
     if msg[0] != KNOCK || msg.len() != KNOCK_LEN { return }
@@ -238,9 +239,11 @@ priv fn Host.admit(mut h: Host, move k: Knocker, now: u64) {
     h.node.peers.push(move p)
 }
 
-/// The owner's yes or no to someone who knocks.
-pub fn Host.decide(mut h: Host, who: [u8; 32], yes: bool, now: u64) {
-    if move h.door.decide(who, yes) is .Some(k) { h.admit(move k, now) }
+/// The owner's yes or no to someone who knocks. `wall` is seconds since 1970; when omitted (0),
+/// the latest wall clock seen by this host plus elapsed monotonic time is used.
+pub fn Host.decide(mut h: Host, who: [u8; 32], yes: bool, now: u64, wall: u64 = 0) {
+    let at = std.num.max(wall, wall_now(h.door, now))
+    if move h.door.decide(who, yes, at) is .Some(k) { h.admit(move k, now) }
 }
 
 /// Shuts a device out, now and later. Another link does not let it back in.

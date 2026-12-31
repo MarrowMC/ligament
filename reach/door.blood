@@ -73,6 +73,9 @@ pub struct Door {
     pub knocks: Vec<Knocker> = []
     priv strangers: Bucket
     priv proven: Bucket
+    /// Latest wall clock (seconds since 1970) seen from the host, and the monotonic `now` it came with.
+    priv wall: u64 = 0
+    priv wall_at: u64 = 0
 }
 
 priv fn mac_key(host: [u8; 32]) -> [u8; 32] { derive(host, b"ligament knock") }
@@ -104,6 +107,7 @@ pub fn Door.new(key: [u8; 32], cookies: [u8; 32]) -> Door {
 
 /// Takes in a knock. Whoever comes back is to be let in, and `out` is what to say to anyone else.
 pub fn Door.hear(mut d: Door, way: Way, msg: [u8], now: u64, wall: u64, mut out: std.bytes.Bytes) -> Option<Knocker> {
+    note_wall(mut d, now, wall)
     if msg.len() != KNOCK_LEN || !std.crypto.ct_eq(mac(d.mac_key, msg[..MAC_AT]), msg[MAC_AT..MAC_AT + 16]) { return .None }
     let number = std.bytes.load_u32_le(msg, 4)
     let tag = load_16(msg, MAC_AT)
@@ -111,6 +115,12 @@ pub fn Door.hear(mut d: Door, way: Way, msg: [u8], now: u64, wall: u64, mut out:
         if d.knocks[i].mac != tag { continue }
         d.knocks[i].at = now
         d.knocks[i].way = way
+        if d.knocks[i].no is .None {
+            let v = d.invites.find_index({ v => v.secret == d.knocks[i].invite })
+            if v is .None || (v is .Some(vi) && d.invites[vi].is_over(wall)) {
+                return d.knocks[i].turn_away(.BadInvite, mut out)
+            }
+        }
         if d.knocks[i].no is .Some(why) { say_no(why, number, mut out) } else { say(SAY_WAIT, number, [0; 16], mut out) }
         return .None
     }
@@ -199,27 +209,49 @@ priv fn Door.wait(mut d: Door, move k: Knocker, mut out: std.bytes.Bytes) -> Opt
     .None
 }
 
+/// Records the host's wall clock so `decide` can still enforce `until` when callers omit `wall`.
+priv fn note_wall(mut d: Door, now: u64, wall: u64) {
+    if wall == 0 { return }
+    if wall > d.wall || (wall == d.wall && now > d.wall_at) {
+        d.wall = wall
+        d.wall_at = now
+    }
+}
+
+/// Best known wall clock (seconds since 1970) at monotonic `now`, or 0 before any was seen.
+priv fn wall_now(d: Door, now: u64) -> u64 {
+    if d.wall == 0 { return 0 }
+    let elapsed = if now > d.wall_at { (now - d.wall_at) / SECOND } else { 0 }
+    if std.u64.MAX - d.wall < elapsed { std.u64.MAX } else { d.wall + elapsed }
+}
+
 /// Remembers the device, and spends an invite that is good for one.
 priv fn Door.let_in(mut d: Door, move k: Knocker) -> Option<Knocker> {
+    let .Some(v) = d.invites.find_index({ v => v.secret == k.invite }) else {
+        k.knock.wipe()
+        return .None
+    }
+    if d.invites[v].terms.one_use { let _ = d.invites.try_remove(v) }
     let now = Device { who: k.who, secret: k.secret, last: k.last }
     if d.find(k.who) is .Some(i) {
         d.devices[i] = move now
         return .Some(move k)
     }
-    let v = d.invites.find_index({ v => v.secret == k.invite }) ?? return .None
-    if d.invites[v].terms.one_use { let _ = d.invites.try_remove(v) }
     while d.devices.len() >= DEVICES { let _ = d.devices.try_remove(d.devices.find_index({ o => !o.blocked }) ?? 0) }
     d.devices.push(move now)
     .Some(move k)
 }
 
 /// The owner's answer to a knock. A no is said when they knock again, which they do until they hear it.
-pub fn Door.decide(mut d: Door, who: [u8; 32], yes: bool) -> Option<Knocker> {
+/// `wall` is seconds since 1970; when omitted (0), the latest wall clock seen by this door is used.
+pub fn Door.decide(mut d: Door, who: [u8; 32], yes: bool, wall: u64 = 0) -> Option<Knocker> {
     let i = d.knocks.find_index({ k => k.who == who && k.no is .None }) ?? return .None
     let unsaid = std.bytes.Bytes.new()
     if !yes { return d.knocks[i].turn_away(.Refused, mut unsaid) }
-    // Another device was quicker, or the invite was taken back.
-    if d.invites.find_index({ v => v.secret == d.knocks[i].invite }) is .None { return d.knocks[i].turn_away(.BadInvite, mut unsaid) }
+    // Another device was quicker, or the invite was taken back or ended while they waited.
+    let at = std.num.max(wall, d.wall)
+    let .Some(v) = d.invites.find_index({ v => v.secret == d.knocks[i].invite }) else { return d.knocks[i].turn_away(.BadInvite, mut unsaid) }
+    if d.invites[v].is_over(at) { return d.knocks[i].turn_away(.BadInvite, mut unsaid) }
     d.let_in(d.knocks.try_remove(i)?)
 }
 

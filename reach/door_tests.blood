@@ -380,3 +380,66 @@ test "a name is shown as it was meant, without what steers a screen, and is neve
     assert tidy(std.bytes.of_str(" \u{feff}A\u{202e}d\u{2028}a\u{85}\u{61c}\n")) == "Ada"
     for name in ["", "  ", "\u{200b}\u{2066}"] { assert tidy(std.bytes.of_str(name)) == "?" }
 }
+
+test "an invite that ends while a guest waits is refused when the owner decides" {
+    // Explicit wall passed to Host.decide with no packet or monotonic advance in between.
+    let s = street(14)
+    let link = s.host.invite(Terms { one_use: false, ask_first: true, until: 2_000u32 })
+    let g = s.dial(ADA, link, 1)
+    s.run(1)
+    assert !s.is_in(g) && s.host.door.knocks.len() == 1
+    let who = s.host.door.knocks[0].who
+    s.wall = 5_000
+    s.host.decide(who, true, s.now, s.wall)
+    assert s.host.node.peers.is_empty() && s.host.door.knocks[0].no == .Some(.BadInvite)
+    s.run(3)
+    assert !s.is_in(g) && s.guests[g].node.over == .Some(.BadInvite)
+
+    // Three-argument Host.decide still enforces expiry using elapsed monotonic time since the knock.
+    let t = street(15)
+    let short = t.host.invite(Terms { one_use: false, ask_first: true, until: 1_005u32 })
+    let h = t.dial(ADA, short, 1)
+    t.run(1)
+    let who_h = t.host.door.knocks[0].who
+    t.now += 6 * SECOND
+    t.host.decide(who_h, true, t.now)
+    assert t.host.node.peers.is_empty() && t.host.door.knocks[0].no == .Some(.BadInvite)
+    t.run(3)
+    assert !t.is_in(h) && t.guests[h].node.over == .Some(.BadInvite)
+
+    // A repeated knock after expiry is also turned away before the owner answers.
+    let u = street(16)
+    let soon = u.host.invite(Terms { one_use: false, ask_first: true, until: 2_000u32 })
+    let k = u.dial(ADA, soon, 1)
+    u.run(1)
+    u.wall = 2_000
+    u.run(3)
+    assert !u.is_in(k) && u.guests[k].node.over == .Some(.BadInvite) && u.host.door.waits() is .None
+
+    // Direct Door.decide still admits before `until` and refuses at `until`.
+    let v = street(17)
+    let ok = v.host.invite(Terms { one_use: false, ask_first: true, until: 2_000u32 })
+    let m = v.dial(ADA, ok, 1)
+    v.run(1)
+    let who_m = v.host.door.knocks[0].who
+    v.host.decide(who_m, true, v.now, 1_999)
+    v.run(2)
+    assert v.is_in(m)
+}
+
+test "a known device dialing with a new one-use invite spends it" {
+    let s = street(18)
+    let first = s.host.invite(Terms { one_use: true, ask_first: false })
+    let a1 = s.dial(ADA, first, 1)
+    s.run(2)
+    assert s.is_in(a1) && s.host.door.invites.is_empty()
+
+    let one = s.host.invite(Terms { one_use: true, ask_first: false })
+    let a2 = s.dial(ADA, one, 2)
+    s.run(2)
+    assert s.is_in(a2) && s.host.door.invites.is_empty()
+
+    let b = s.dial(BOB, one, 3)
+    s.run(2)
+    assert !s.is_in(b) && s.guests[b].node.over == .Some(.BadInvite)
+}
