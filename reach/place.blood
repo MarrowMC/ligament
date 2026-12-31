@@ -8,6 +8,8 @@ priv const ASK_MOST: u64 = 2 * SECOND
 /// How often a guest hears that there is no such room before it is believed. A relay that was just
 /// started knows its hosts again only after `KEEP`.
 priv const EMPTY: u64 = 6
+/// Distinct cookies answered at once before waiting for backoff, so a rotation works without spinning.
+priv const COOKIE_FAST: u64 = 2
 
 pub struct Place {
     pub relay: std.sys.SocketAddr
@@ -27,6 +29,7 @@ pub struct Place {
     priv asked_at: u64 = 0
     priv next: u64 = 0
     priv tries: u64 = 0
+    priv cookies: u64 = 0
     priv empty: u64 = 0
 }
 
@@ -78,18 +81,25 @@ pub fn Place.hear(mut p: Place, msg: [u8], now: u64) -> Seat {
             }
         }
         p.asked = false
-        p.cookie = load_16(msg, 1)
-        // At once, unless this goes round in circles.
-        if p.tries < 3 { p.next = now }
+        let next = load_16(msg, 1)
+        let fresh = next != p.cookie
+        p.cookie = next
+        // At once for a new cookie, even after lost asks, unless repeated cookies go round in circles.
+        if fresh && p.cookies < COOKIE_FAST {
+            p.cookies += 1
+            p.next = now
+        }
         return .Same
     }
     // From here on it has to know our cookie, so it is the relay or someone on the way to it.
     if !std.crypto.ct_eq(p.cookie, msg[1..17]) { return .Same }
     if msg[0] == NONE && len == 18 {
+        p.asked = false
         let why = Why.of(msg[17])
         if why != .NotHosting || p.empty == EMPTY { return .No(why) }
         p.empty += 1
         p.tries = 0
+        p.cookies = 0
         p.next = now + SECOND
         return .Same
     }
@@ -98,6 +108,7 @@ pub fn Place.hear(mut p: Place, msg: [u8], now: u64) -> Seat {
     if p.key is .None && link == 0 { return .Same }
     p.asked = false
     p.tries = 0
+    p.cookies = 0
     p.empty = 0
     p.next = if p.key is .Some(_) { now + KEEP } else { std.u64.MAX }
     let same = p.seen == .Some(seen) && p.link == link
