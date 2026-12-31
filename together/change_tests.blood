@@ -184,3 +184,23 @@ test "a name is cut by its letters and not by its bytes" {
     let name = "Ж".repeat(32)
     assert short(name) == name && short("${name}Ж") == "${"Ж".repeat(29)}…"
 }
+
+test "version rank ignores leading zeros and Follow.change accepts unsorted facts" {
+    assert rank("01.0.0", "2.0.0") is .Less
+    assert rank("26.04.1", "26.5.0") is .Less
+    assert rank("01.0.0", "1.0.0") is .Equal
+    assert rank("00", "0") is .Equal
+    assert rank("01.2", "1.1") is .Greater
+    assert rank("1.10.0", "1.9.0") is .Greater
+    assert rank("1.0.0-beta", "1.0.0") is .Less
+
+    let from = Pack.new(key_of(7u8), [1; 16], "P", "26.04.1", [mod_of("jei", "01.0.0")])?
+    let to = Pack.new(key_of(7u8), [1; 16], "P", "26.5.0", [mod_of("jei", "2.0.0"), mod_of("alpha", "1.0.0"), mod_of("zeta", "1.0.0")])?
+    let unsorted: Vec<Fact> = [
+        Fact { mod: mod_of("zeta", "1.0.0"), reaches_out: false, left: 10 },
+        Fact { mod: mod_of("jei", "2.0.0"), reaches_out: false, left: 20 },
+        Fact { mod: mod_of("alpha", "1.0.0"), reaches_out: false, left: 30 },
+    ]
+    let c = change(from, to, Mine {}, unsorted)
+    assert c.lost.is_empty() && !c.too_old && c.back.is_empty() && c.updated == ["jei"] && c.added == ["alpha", "zeta"] && c.left == 60
+}

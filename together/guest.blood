@@ -2,6 +2,8 @@
 namespace together
 
 priv const SECOND: u64 = 1_000_000_000
+/// Refused suggestions kept in `Guest.wishes` until the next `meet`; oldest are dropped first.
+priv const REFUSED: u64 = ASKS
 /// A yes to joining holds this long without the world. After that nobody expects a game to open by
 /// itself, and joining takes a click again.
 pub const PATIENCE: u64 = 900 * SECOND
@@ -120,11 +122,22 @@ pub fn Guest.settle(mut g: Guest) {
 
 /// Suggests a mod, or a version of one. False if it was already, or too many wait for an answer.
 pub fn Guest.suggest(mut g: Guest, id: str, version: str) -> bool {
-    g.wishes.retain { w => !(w.answer is .No) || w.id != id }
     let waiting = [w.id.clone() for w in g.wishes if !(w.answer is .No)]
     if id.len() > TEXT || version.len() > TEXT || waiting.contains(id) || waiting.len() >= ASKS || !is_plain(id) || (!version.is_empty() && !is_plain(version)) { return false }
+    g.wishes.retain { w => !(w.answer is .No) || w.id != id }
+    g.trim_refused()
     g.wishes.push(Wish { id: id.clone(), version: version.clone() })
     true
+}
+
+priv fn Guest.trim_refused(mut g: Guest) {
+    let nos: u64 = 0
+    for w in g.wishes { if w.answer is .No { nos += 1 } }
+    while nos > REFUSED {
+        let i = g.wishes.find_index({ w => w.answer is .No }) ?? break
+        let _ = g.wishes.remove(i) ?? break
+        nos -= 1
+    }
 }
 
 // The talk with the owner.
@@ -192,6 +205,7 @@ priv fn Guest.accept(mut g: Guest, kind: u8, body: [u8], now: u64) fails { Refus
         let yes = r.bool() ?? fail Refused {}
         if !r.is_empty() { fail Refused {} }
         for w in mut g.wishes { if w.id == id { w.answer = if yes { .Yes } else { .No } } }
+        if !yes { g.trim_refused() }
     } else {
         fail Refused {}
     }

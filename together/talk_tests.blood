@@ -652,3 +652,43 @@ test "of a name only what an owner takes is sent, and the talk goes on" {
     let buf = std.bytes.Bytes.new()
     assert g.send(mut buf) && l.receive(mut h, buf) && l.friend.name == "Zoë".repeat(16)
 }
+
+test "Host.turn(.Open) is idempotent and Host.publish refuses Minecraft downgrades directly" {
+    let (h, p, rng) = (host_of(2)?, player("Sam"), std.rand.seeded(21))
+    assert playing(mut h, mut p, mut rng, NOW)
+    let opened = h.opened
+    h.turn(.Open)
+    h.turn(.Open)
+    assert h.opened == opened
+    let out = std.bytes.Bytes.new()
+    assert !p.line.send(h, mut out) && out.is_empty()
+    assert talk(mut h, mut p, mut rng, 50, NOW) && p.g.stage(NOW) is .Play
+
+    // Upgrading to 26.5 succeeds; downgrading to 26.4 is refused even with a self-compared Change.
+    assert put_out(mut h, "26.5", h.pack.mods.clone())?
+    let older = h.pack.next(key_of(7u8), h.pack.name, "26.4", h.pack.mods.clone())? ?? fail Refused {}
+    let spoofed = Follow { seen: older.clone(), have: .Some(older.clone()) }.change(Mine {}, facts_of(older))
+    assert spoofed.is_possible() && !spoofed.too_old
+    assert !h.publish(older, spoofed) && h.pack.game == "26.5"
+}
+
+test "Guest.suggest validates before mutating and caps retained refused wishes" {
+    let (h, p, rng) = (host_of(1)?, player("Sam"), std.rand.seeded(22))
+    assert p.g.suggest("mod-0", "1.0.0") && talk(mut h, mut p, mut rng, 50, NOW)
+    h.refuse("mod-0")
+    assert talk(mut h, mut p, mut rng, 50, NOW) && p.g.wishes.len() == 1 && p.g.wishes[0].answer is .No
+
+    // Invalid re-suggestion must not drop the existing refused entry.
+    assert !p.g.suggest("mod-0", "bad/ver")
+    assert p.g.wishes.len() == 1 && p.g.wishes[0].id == "mod-0" && p.g.wishes[0].answer is .No
+
+    // Many distinct refused suggestions stay bounded by REFUSED, keeping the newest.
+    for i in 1..20 {
+        assert p.g.suggest("mod-$i", "") && talk(mut h, mut p, mut rng, 50, NOW)
+        h.refuse("mod-$i")
+        assert talk(mut h, mut p, mut rng, 50, NOW)
+        assert p.g.wishes.len() <= REFUSED
+    }
+    assert p.g.wishes.len() == REFUSED && p.g.wishes[REFUSED - 1].id == "mod-19"
+    assert !p.g.wishes.any({ w => w.id == "mod-0" })
+}
