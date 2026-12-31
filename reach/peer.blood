@@ -95,8 +95,18 @@ pub fn Peer.new(who: [u8; 32], move name: str, move keys: wire.Keys, number: u32
         session: wire.Session.new(move keys, theirs, dialled, now)
         dialled, arrived: dialled, born: now, heard: now, lone: now
     }
+    std.mem.volatile_zero(mut seal_key)
+    std.mem.volatile_zero(mut open_key)
     p.meet(way, now)
     move p
+}
+
+/// Ends the peer's session and zeroes its probe keys and PRNG seed.
+priv fn wipe_peer(mut p: Peer) {
+    p.session.over()
+    std.mem.volatile_zero(mut p.seal_key)
+    std.mem.volatile_zero(mut p.open_key)
+    std.mem.volatile_zero(mut p.dice.seed)
 }
 
 pub fn Peer.is_direct(p: Peer) -> bool { p.on > 0 }

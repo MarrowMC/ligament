@@ -1,0 +1,77 @@
+namespace reach
+
+test "peer teardown and completed or ended dials zero their keys" {
+    let host = Host.new([1; 32], [2; 32], Config { relay: RELAY })
+    seat(mut host.node.place, 0u32)
+    let inv = host.invite(Terms { one_use: false, ask_first: false })
+    let ada = Guest.new(ADA, [3; 32], inv, "Ada", 1, Config { relay: RELAY })?
+    seat(mut ada.node.place, 8u32)
+    assert ada.dialling.secret != [0u8; 32]
+
+    let (knock, ans, now): (std.bytes.Bytes, std.bytes.Bytes, u64) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), 5 * SECOND)
+    assert ada.send(mut knock, now) is .Some(_)
+    host.receive(RELAY, knock, now, 1_000)
+    assert host.send(mut ans, now) is .Some(_)
+
+    // A corrupted ANSWER is ignored and does not wipe the pending dial secret.
+    let bad = ans.clone()
+    bad.set(bad.len() - 1, bad.byte(bad.len() - 1) ^ 1u8)
+    ada.receive(RELAY, bad, now)
+    assert ada.node.peers.is_empty() && ada.dialling.secret != [0u8; 32]
+
+    // The real ANSWER completes the handshake and zeroes the dial secret.
+    ada.receive(RELAY, ans, now)
+    assert ada.node.peers.len() == 1 && ada.dialling.secret == [0u8; 32]
+
+    // Wiping a peer ends its session and zeroes its probe keys and dice seed.
+    assert host.node.peers[0].seal_key != [0u8; 32] && host.node.peers[0].open_key != [0u8; 32]
+    wipe_peer(mut host.node.peers[0])
+    assert !host.node.peers[0].session.stands(now)
+    assert host.node.peers[0].seal_key == [0u8; 32]
+    assert host.node.peers[0].open_key == [0u8; 32]
+    assert host.node.peers[0].dice.seed.all({ b => b == 0u8 })
+
+    // A refused dial zeroes its secret, and a refused waiting knock zeroes its secret and invite.
+    let ask = host.invite(Terms { one_use: false, ask_first: true })
+    let bob = Guest.new(BOB, [4; 32], ask, "Bob", 1, Config { relay: RELAY })?
+    seat(mut bob.node.place, 9u32)
+    let out = std.bytes.Bytes.new()
+    assert bob.send(mut knock, now) is .Some(_)
+    host.receive(RELAY, knock, now, 1_000)
+    while host.send(mut out, now) is .Some(_) {}
+    assert host.door.knocks[0].secret != [0u8; 32] && host.door.knocks[0].invite != [0u8; 32]
+    let bob_who = host.door.knocks[0].who
+    host.decide(bob_who, false, now)
+    assert host.door.knocks[0].secret == [0u8; 32] && host.door.knocks[0].invite == [0u8; 32]
+    now += SECOND
+    host.receive(RELAY, knock, now, 1_000)
+    assert host.send(mut out, now) is .Some(_)
+    bob.receive(RELAY, out, now)
+    assert bob.node.over == .Some(.Refused) && bob.dialling.secret == [0u8; 32]
+
+    // A relay NONE refusal and a PATIENCE timeout both zero the dial secret.
+    let full = Guest.new([12; 32], [13; 32], inv, "F", 1, Config { relay: RELAY })?
+    assert full.send(mut out, now) is .Some(_)
+    let none = std.bytes.Bytes.new()
+    none.push_byte(NONE)
+    none.push_bytes([0u8; 16])
+    none.push_byte(Why.Full.code())
+    full.receive(RELAY, none, now)
+    assert full.node.over == .Some(.Full) && full.dialling.secret == [0u8; 32]
+
+    let late = Guest.new([14; 32], [15; 32], inv, "L", 1, Config { relay: RELAY })?
+    assert late.send(mut out, now) is .Some(_)
+    assert late.send(mut out, now + PATIENCE) is .None
+    assert late.node.over == .Some(.NoAnswer) && late.dialling.secret == [0u8; 32]
+}
+
+test "dice roll stays deterministic and advances its seed" {
+    let init: [u8; 32] = [0x42; 32]
+    let d = Dice.new(init)
+    let first = d.roll()
+    let expected_next = derive(init, b"next")
+    assert first == derive(init, b"roll")
+    assert load_32(d.seed, 0) == expected_next
+    let second = d.roll()
+    assert second == derive(expected_next, b"roll") && second != first
+}

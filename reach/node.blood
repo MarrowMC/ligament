@@ -118,6 +118,7 @@ priv fn Node.arrived(mut n: Node, i: u64) {
     let (who, number) = (n.peers[i].who, n.peers[i].number)
     n.tell(.Joined { name: n.peers[i].name.clone() })
     // The same device from before, whose program ended without a goodbye.
+    for p in mut n.peers { if p.who == who && p.number != number { wipe_peer(mut p) } }
     n.peers.retain { p => p.who != who || p.number == number }
 }
 
@@ -194,6 +195,7 @@ priv fn Node.part(mut n: Node, now: u64) {
             // A host goes on without them.
             if n.place.key is .None { n.over = .Some(why) }
             if n.peers[i].arrived { n.tell(.Gone { name: n.peers[i].name.clone(), why }) }
+            wipe_peer(mut n.peers[i])
             let _ = n.peers.try_remove(i)
         } else {
             i += 1
@@ -251,12 +253,13 @@ pub fn Host.receive(mut h: Host, from: std.sys.SocketAddr, datagram: [u8], now: 
 priv fn Host.admit(mut h: Host, move k: Knocker, now: u64) {
     let who = k.who
     // Only one that is not here yet goes. One that is stays until the new one has shown it has the keys.
+    for p in mut h.node.peers { if !p.arrived && p.who == who { wipe_peer(mut p) } }
     h.node.peers.retain { p => p.arrived || p.who != who }
     let out = std.bytes.Bytes.with_capacity(ANSWER_LEN)
     let others: u64 = 0
     for p in h.node.peers { if p.who != who { others += 1 } }
     if others >= FRIENDS {
-        k.knock.wipe()
+        wipe_knocker(mut k)
         say_no(.Full, k.number, mut out)
         return h.node.post(k.way, out)
     }
@@ -289,7 +292,7 @@ pub fn Host.try_block(mut h: Host, who: [u8; 32]) -> bool {
         if !h.node.peers[i].arrived || (h.node.peers[i].on == 0 && !h.node.place.carries) {
             let arrived = h.node.peers[i].arrived
             let name = h.node.peers[i].name.clone()
-            h.node.peers[i].session.over()
+            wipe_peer(mut h.node.peers[i])
             let _ = h.node.peers.try_remove(i)
             if arrived { h.node.tell(.Gone { name, why: .Left }) }
             continue
@@ -324,6 +327,7 @@ pub fn Guest.new(key: [u8; 32], seed: [u8; 32], to: Invite, name: str, when: u64
 pub fn Guest.receive(mut g: Guest, from: std.sys.SocketAddr, datagram: [u8], now: u64) {
     let had_link = g.node.place.link != 0
     let got_way = g.node.receive(from, datagram, now)
+    if g.node.over is .Some(_) { wipe_dialling(mut g.dialling) }
     // Give knocking its own full window once the relay hands out a link, while still bounding a dead relay.
     if !had_link && g.node.place.link != 0 { g.dialling.heard = .Some(now) }
     let way = got_way ?? return
@@ -335,7 +339,10 @@ pub fn Guest.receive(mut g: Guest, from: std.sys.SocketAddr, datagram: [u8], now
             .Wait => ()
             // At once, unless repeated cookies would send us round in circles.
             .Again => if g.dialling.tries < 3 { g.dialling.next = now }
-            .No(why) => g.node.over = .Some(why)
+            .No(why) => {
+                g.node.over = .Some(why)
+                wipe_dialling(mut g.dialling)
+            }
         }
         g.dialling.heard = .Some(now)
     }
@@ -352,6 +359,7 @@ pub fn Guest.send(mut g: Guest, mut out: std.bytes.Bytes, now: u64) -> Option<st
     if g.dialling.heard is .None { g.dialling.heard = .Some(now) }
     if dials && now >= (g.dialling.heard ?? now) + PATIENCE {
         g.node.over = .Some(.NoAnswer)
+        wipe_dialling(mut g.dialling)
         return .None
     }
     if dials && g.node.place.link != 0 && g.dialling.next <= now {

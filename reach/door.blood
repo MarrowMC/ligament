@@ -94,6 +94,7 @@ priv fn mac_key(host: [u8; 32]) -> [u8; 32] { derive(host, b"ligament knock") }
 
 priv fn pair_secret(invite: [u8; 32], who: [u8; 32]) -> [u8; 32] {
     let pre = derive(invite, b"ligament device")
+    defer std.mem.volatile_zero(mut pre)
     derive(pre, who)
 }
 
@@ -164,7 +165,10 @@ pub fn Door.hear(mut d: Door, way: Way, msg: [u8], now: u64, wall: u64, mut out:
 
     let hello = std.bytes.Bytes.with_capacity(HELLO)
     let knock = wire.Knock.read(d.key, PROLOGUE, msg[8..MAC_AT], mut hello) ?? return .None
-    if hello.len() != HELLO { return .None }
+    if hello.len() != HELLO {
+        knock.wipe()
+        return .None
+    }
     let k = Knocker {
         who: knock.who, name: tidy(hello.view_of()[25..25 + std.num.min(hello.byte(24).to_u64(), NAME)])
         knock: move knock, mac: tag, secret: [0; 32], invite: [0; 32]
@@ -197,8 +201,15 @@ priv fn Knocker.turn_away(mut k: Knocker, why: Why, mut out: std.bytes.Bytes) ->
     say_no(why, k.number, mut out)
     k.no = .Some(why)
     k.replied = 0
-    k.knock.wipe()
+    wipe_knocker(mut k)
     .None
+}
+
+/// Zeroes a knocker's handshake state and derived/invite secrets.
+priv fn wipe_knocker(mut k: Knocker) {
+    k.knock.wipe()
+    std.mem.volatile_zero(mut k.secret)
+    std.mem.volatile_zero(mut k.invite)
 }
 
 /// A name as it can be shown, and a question mark if nothing of it can.
@@ -227,10 +238,10 @@ priv fn Door.wait(mut d: Door, move k: Knocker, mut out: std.bytes.Bytes) -> Opt
     for i in 0..d.knocks.len() {
         if d.knocks[i].who != k.who { continue }
         if d.knocks[i].last < k.last {
-            d.knocks[i].knock.wipe()
+            wipe_knocker(mut d.knocks[i])
             d.knocks[i] = move k
         } else {
-            k.knock.wipe()
+            wipe_knocker(mut k)
         }
         return .None
     }
@@ -323,7 +334,7 @@ pub fn Door.revoke(mut d: Door, secret: [u8; 32]) { d.invites.retain { v => v.se
 /// Shuts a device out, now and later. Returns `false` if all 256 device slots already hold blocked
 /// devices, leaving existing blocked entries in place (any waiting knock for `who` is still dropped).
 pub fn Door.try_block(mut d: Door, who: [u8; 32]) -> bool {
-    for k in mut d.knocks { if k.who == who { k.knock.wipe() } }
+    for k in mut d.knocks { if k.who == who { wipe_knocker(mut k) } }
     d.knocks.retain { k => k.who != who }
     if d.find(who) is .Some(i) {
         d.devices[i].blocked = true
@@ -340,7 +351,7 @@ pub fn Door.block(mut d: Door, who: [u8; 32]) { let _ = d.try_block(who) }
 
 /// Forgets knocks that have gone quiet past `PATIENCE`, or waited past `WAIT_MOST` in total.
 pub fn Door.sweep(mut d: Door, now: u64) {
-    for k in mut d.knocks { if now >= k.at.saturating_add(PATIENCE) || now >= k.born.saturating_add(WAIT_MOST) { k.knock.wipe() } }
+    for k in mut d.knocks { if now >= k.at.saturating_add(PATIENCE) || now >= k.born.saturating_add(WAIT_MOST) { wipe_knocker(mut k) } }
     d.knocks.retain { k => now < k.at.saturating_add(PATIENCE) && now < k.born.saturating_add(WAIT_MOST) }
 }
 
@@ -359,6 +370,7 @@ pub struct Dialling {
 /// `when` is the wall clock, and has to be larger each time this device dials.
 pub fn Dialling.new(key: [u8; 32], to: Invite, name: str, when: u64, mut dice: Dice) -> Dialling fails { wire.Refused } {
     let secret = pair_secret(to.secret, std.crypto.x25519_public(key))
+    errdefer std.mem.volatile_zero(mut secret)
     let hello = std.bytes.Bytes.with_capacity(HELLO)
     hello.push_u64_le(when)
     let proof = mac(secret, hello)
@@ -401,7 +413,14 @@ pub fn Dialling.answer(mut d: Dialling, msg: [u8]) -> Option<(wire.Keys, u32)> {
     if msg.len() != ANSWER_LEN || std.bytes.load_u32_le(msg, 8) != d.number { return .None }
     let none = std.bytes.Bytes.new()
     let keys = d.dial.finish(d.secret, msg[12..], mut none) ?? return .None
+    std.mem.volatile_zero(mut d.secret)
     .Some((move keys, std.bytes.load_u32_le(msg, 4)))
+}
+
+/// Zeroes a pending dial's handshake state and derived secret.
+priv fn wipe_dialling(mut d: Dialling) {
+    d.dial.wipe()
+    std.mem.volatile_zero(mut d.secret)
 }
 
 /// Lets them in: the answer to send, and the keys it leaves us with.
@@ -409,5 +428,9 @@ pub fn Knocker.answer(mut k: Knocker, number: u32, once: [u8; 32], mut out: std.
     out.push_u32_le(ANSWER.to_u32())
     out.push_u32_le(number)
     out.push_u32_le(k.number)
+    defer {
+        std.mem.volatile_zero(mut k.secret)
+        std.mem.volatile_zero(mut k.invite)
+    }
     k.knock.answer(k.secret, once, b"", mut out)?
 }
