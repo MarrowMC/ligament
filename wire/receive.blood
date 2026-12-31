@@ -17,7 +17,8 @@ namespace wire
 /// has no room, and then it counts as never arrived. True means whoever sent it holds the key.
 pub fn Session.receive(mut s: Session, datagram: [u8], now: u64) -> bool {
     let len = datagram.len()
-    if !s.stands(now) || len < HEAD + TAG || len > DATAGRAM || datagram[0] != KIND { return false }
+    if !s.stands(now) { if s.byes > 0 { s.over() }; return false }
+    if len < HEAD + TAG || len > DATAGRAM || datagram[0] != KIND { return false }
     let number = std.bytes.load_u64_le(datagram, 8)
     let top = s.seen.top()
     if number >= PLACE_MAX || number < s.floor || (number < top && s.seen.has(number)) { return false }
@@ -34,7 +35,7 @@ pub fn Session.receive(mut s: Session, datagram: [u8], now: u64) -> bool {
 }
 
 priv fn Session.accept(mut s: Session, number: u64, frames: [u8], now: u64) -> bool {
-    let asks = false
+    let (asks, acked) = (false, false)
     let r = Reader {}
     while r.at < frames.len() && r.fate is .Taken && s.byes > 0 {
         let kind = frames[r.at]
@@ -42,7 +43,7 @@ priv fn Session.accept(mut s: Session, number: u64, frames: [u8], now: u64) -> b
         asks = asks || (kind != PADDING && kind != ACK)
         match kind {
             PADDING | PING => ()
-            ACK => s.on_ack(mut r, frames, now)
+            ACK => if acked { r.fate = .Broken } else { acked = true; s.on_ack(mut r, frames, now) }
             DATA | DATA_END => s.on_data(mut r, frames, kind == DATA_END)
             GRANT | DROP => s.on_word(mut r, frames, kind)
             BYE => s.over()
