@@ -272,3 +272,52 @@ test "one address cannot take every link in a room, and unanswered or dropped tr
     assert d.relay.receive(slow, carry(slink, 100), d.now, mut d.out) is .Nothing
     assert d.relay.rooms[0].links[slot].at == seen_before
 }
+
+test "failed room holds do not occupy source slots, new-room DH is bounded, and repeated link asks are paced" {
+    let d = desk()
+    let (home, other) = (at(0x01010101, 1u16), at(0x02020202, 2u16))
+    let public = std.crypto.x25519_public(HOST)
+
+    // A failed HOLD MAC does not enter r.sources, and its try entry expires after TRIES_QUIET.
+    let _ = d.relay.receive(other, hold(HOST, [0; 16], [9; 32]), d.now, mut d.out)
+    let (cookie, theirs) = (reach.load_16(d.out, 1), reach.load_32(d.out, 17))
+    let bad = hold([5; 32], cookie, theirs)
+    for i in 0..32 { bad.set(1 + i, public[i]) }
+    assert d.relay.receive(other, bad, d.now, mut d.out) is .Nothing
+    assert d.relay.sources.is_empty() && d.relay.tries.len() == 1
+    d.now += TRIES_QUIET
+    d.relay.sweep(d.now)
+    assert d.relay.tries.is_empty()
+
+    // Even when the attempt table is full, a new host and guest are not blocked from r.sources.
+    let k: u64 = 0
+    while d.relay.tries.len() < SOURCES {
+        d.relay.tries.insert(0x1_0000_0000 + k, reach.Bucket.full(TRIES_MOST, d.now))
+        k += 1
+    }
+    assert d.take(home, HOST) == reach.GIVEN
+    let link = d.link(other, public)
+    assert link > 0 && d.relay.sources.len() == 2
+
+    // Global new-room DH bucket caps bursts across distinct addresses.
+    let d2 = desk()
+    let opened: u64 = 0
+    for i in 0..DH_MOST + 10 {
+        let key: [u8; 32] = [3; 32]
+        std.bytes.store_u64_le_slice(mut key, 8, i + 1)
+        if d2.take(at(0x0a000001 + i.to_u32(), 1u16), key) == reach.GIVEN { opened += 1 }
+    }
+    assert opened == DH_MOST
+
+    // Repeated ASK for an existing link is paced by the per-address attempt bucket.
+    let d3 = desk()
+    assert d3.take(home, HOST) == reach.GIVEN
+    let _ = d3.relay.receive(other, ask(public, [0; 16]), d3.now, mut d3.out)
+    let ck = reach.load_16(d3.out, 1)
+    let req = ask(public, ck)
+    let answers: u64 = 0
+    for _ in 0..TRIES_MOST + 10 {
+        if d3.relay.receive(other, req, d3.now, mut d3.out) is .Answer { answers += 1 }
+    }
+    assert answers == TRIES_MOST
+}

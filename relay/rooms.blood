@@ -21,6 +21,11 @@ priv const SWEEP: u64 = 5 * reach.SECOND
 /// New rooms and links an address may ask for in a second, and at once. A new room costs a DH.
 priv const TRIES: u64 = 2
 priv const TRIES_MOST: u64 = 32
+/// How long an idle attempt bucket is kept (one full refill of `TRIES_MOST` at `TRIES`).
+priv const TRIES_QUIET: u64 = 16 * reach.SECOND
+/// New-room key agreements across all addresses in a second, and at once.
+priv const DH_RATE: u64 = 64
+priv const DH_MOST: u64 = 256
 /// What a link may carry when the relay carries nothing: enough for two friends to find each other.
 priv const WHISPER: u64 = 2_048
 priv const WHISPER_MOST: u64 = 16_384
@@ -44,9 +49,6 @@ priv struct Room { priv name: Name, priv host: std.sys.SocketAddr, priv key: [u8
 @derive(Copy, Eq) priv struct Name { priv id: [u8; 16] }
 impl std.SipHash for Name { fn sip_hash(x: Self, key: std.crypto.SipKey) -> u64 { key.hash13(x.id) } }
 
-/// What one address holds, and how fast it may ask for more.
-@derive(Copy) priv struct Source { priv held: u64, priv tries: reach.Bucket }
-
 pub struct Relay {
     priv config: Config
     priv secret: [u8; 32]
@@ -56,7 +58,11 @@ pub struct Relay {
     priv rooms: Vec<Room> = []
     priv empty: Vec<u64> = []
     priv names: std.SecureMap<Name, u64>
-    priv sources: std.SecureMap<u64, Source>
+    /// Live rooms and links held by each address. Kept apart from `tries` so failed asks hold no slot.
+    priv sources: std.SecureMap<u64, u64>
+    priv tries: std.SecureMap<u64, reach.Bucket>
+    priv spare: reach.Bucket
+    priv dh: reach.Bucket
     priv sweep_at: u64 = 0
 }
 
@@ -67,7 +73,8 @@ pub fn Relay.new(config: Config, seed: [u8; 32]) -> Relay {
     let sip = std.crypto.SipKey.from_bytes(reach.load_16(dice.roll(), 0))
     Relay {
         config, secret, public: std.crypto.x25519_public(secret), cookies: dice.roll()
-        names: std.SecureMap.with_key(sip), sources: std.SecureMap.with_key(sip)
+        names: std.SecureMap.with_key(sip), sources: std.SecureMap.with_key(sip), tries: std.SecureMap.with_key(sip)
+        spare: reach.Bucket.full(DH_MOST, 0), dh: reach.Bucket.full(DH_MOST, 0)
     }
 }
 
@@ -127,7 +134,7 @@ priv fn Relay.hold(mut r: Relay, from: std.sys.SocketAddr, ask: [u8], now: u64, 
     let host = reach.load_32(ask, 1)
     let name = Name { id: reach.room_of(host) }
     let known = r.names.get_cloned(name)
-    if known is .None && (r.names.len() >= ROOMS || !r.may(from, now)) { return refuse(given, .Full, mut out) }
+    if known is .None && (r.names.len() >= ROOMS || !r.may(from, now) || !r.dh.take(1, DH_RATE, DH_MOST, now)) { return refuse(given, .Full, mut out) }
     let key = if known is .Some(at) { r.rooms[at].key } else { reach.room_key(r.secret, host) ?? return .Nothing }
     // Their address is proven, but the room belongs to whoever has the key behind its name.
     if !std.crypto.ct_eq(reach.mac(key, ask[..49]), ask[49..]) { return .Nothing }
@@ -162,7 +169,10 @@ priv fn Relay.ask(mut r: Relay, from: std.sys.SocketAddr, ask: [u8], now: u64, m
         let l = r.rooms[at].links[i]
         if !l.alive(now) { free = i; continue }
         // The answer was lost, and they ask again.
-        if l.guest == from { return r.give(given, from, ((at + 1) * LINKS + i).to_u32(), mut out) }
+        if l.guest == from {
+            if !r.allow_try(who, now) { return .Nothing }
+            return r.give(given, from, ((at + 1) * LINKS + i).to_u32(), mut out)
+        }
         if source(l.guest) == who { same += 1 }
     }
     if free == LINKS || same >= EACH_ROOM || !r.may(from, now) { return refuse(given, .Full, mut out) }
@@ -209,30 +219,38 @@ priv fn source(from: std.sys.SocketAddr) -> u64 {
 /// Whether an address may have one more room or link, which `took` then counts.
 priv fn Relay.may(mut r: Relay, from: std.sys.SocketAddr, now: u64) -> bool {
     let id = source(from)
-    let had = r.sources.get_cloned(id)
-    if had is .None && r.sources.len() >= SOURCES { return false }
-    let s = had ?? Source { held: 0, tries: reach.Bucket.full(TRIES_MOST, now) }
-    let ok = s.held < EACH && s.tries.take(1, TRIES, TRIES_MOST, now)
-    r.sources.insert(id, s)
+    let held = r.sources.get_cloned(id)
+    if held is .None && r.sources.len() >= SOURCES { return false }
+    if (held ?? 0) >= EACH { return false }
+    r.allow_try(id, now)
+}
+
+priv fn Relay.allow_try(mut r: Relay, id: u64, now: u64) -> bool {
+    if r.tries.get_cloned(id) is .Some(had) {
+        let b = had
+        let ok = b.take(1, TRIES, TRIES_MOST, now)
+        r.tries.insert(id, b)
+        return ok
+    }
+    if r.tries.len() >= SOURCES { return r.spare.take(1, DH_RATE, DH_MOST, now) }
+    let b = reach.Bucket.full(TRIES_MOST, now)
+    let ok = b.take(1, TRIES, TRIES_MOST, now)
+    r.tries.insert(id, b)
     ok
 }
 
 priv fn Relay.took(mut r: Relay, from: std.sys.SocketAddr) {
-    let s = r.sources.get_cloned(source(from)) ?? return
-    s.held += 1
-    r.sources.insert(source(from), s)
+    let id = source(from)
+    let held = r.sources.get_cloned(id) ?? 0
+    r.sources.insert(id, held + 1)
 }
 
 /// Forgets who has gone, and counts anew what each address holds.
 pub fn Relay.sweep(mut r: Relay, now: u64) {
     if now < r.sweep_at { return }
     r.sweep_at = now + SWEEP
-    r.sources.retain { _, s => s.held > 0 || now < s.tries.at + QUIET }
-    for id in r.sources.keys() {
-        let s = r.sources.get_cloned(id) ?? continue
-        s.held = 0
-        r.sources.insert(id, s)
-    }
+    r.tries.retain { _, b => now < b.at.saturating_add(TRIES_QUIET) }
+    r.sources.retain { _, _ => false }
     for at in 0..r.rooms.len() {
         let name = r.rooms[at].name
         if r.names.get_cloned(name) != .Some(at) { continue }
