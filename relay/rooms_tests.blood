@@ -210,3 +210,65 @@ test "a guest can still join an existing room when no new room fits, and mapped 
     let m2 = std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0, lo: 0xffff_0506_0708 }, 9u16)
     assert source(m1) == source(at(0x01020304, 9u16)) && source(m1) != source(m2)
 }
+
+test "one address cannot take every link in a room, and unanswered or dropped traffic does not hold a link" {
+    let d = desk()
+    let home = at(0x01010101, 1u16)
+    let public = std.crypto.x25519_public(HOST)
+    assert d.take(home, HOST) == reach.GIVEN
+
+    // One address (including IPv4-mapped IPv6) gets at most EACH_ROOM links in the same room.
+    let first = d.link(at(0x03030303, 100u16), public)
+    assert first > 0
+    for p in 1..EACH_ROOM {
+        assert d.link(at(0x03030303, 100u16 + p.to_u16()), public) > 0
+    }
+    // Re-asking from an existing port still returns its own link.
+    assert d.link(at(0x03030303, 100u16), public) == first
+    assert d.link(at(0x03030303, 200u16), public) == 0
+    assert d.out.byte(0) == reach.NONE && d.out.byte(17) == reach.Why.Full.code()
+    let mapped = std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0, lo: 0xffff_0303_0303 }, 201u16)
+    assert d.link(mapped, public) == 0
+    // Other addresses can still join the room.
+    let friend = at(0x04040404, 2u16)
+    let flink = d.link(friend, public)
+    assert flink > 0
+
+    // Guest-only packets never extend an unanswered link past PENDING_QUIET.
+    let start = d.now
+    while d.now < start + PENDING_QUIET - reach.SECOND {
+        d.now += reach.SECOND
+        assert d.relay.receive(at(0x03030303, 100u16), carry(first, 10), d.now, mut d.out) == .Pass(home)
+    }
+    d.now = start + PENDING_QUIET
+    assert d.relay.receive(at(0x03030303, 100u16), carry(first, 10), d.now, mut d.out) is .Answer
+    assert d.out.byte(0) == reach.LOST
+    // Once expired, that address can ask for a fresh link again.
+    let _ = d.take(home, HOST)
+    assert d.link(at(0x03030303, 300u16), public) > 0
+
+    // After the host answers once, guest-only packets cannot keep the link past QUIET without the host.
+    let peer = at(0x05050505, 5u16)
+    let plink = d.link(peer, public)
+    assert plink > 0
+    let answered_at = d.now
+    assert d.relay.receive(home, carry(plink, 10), d.now, mut d.out) == .Pass(peer)
+    d.now += 20 * reach.SECOND
+    assert d.relay.receive(peer, carry(plink, 10), d.now, mut d.out) == .Pass(home)
+    d.now = answered_at + QUIET
+    assert d.relay.receive(peer, carry(plink, 10), d.now, mut d.out) is .Answer
+    assert d.out.byte(0) == reach.LOST
+
+    // Rate-limited packets do not refresh a link's last-seen timestamp.
+    let _ = d.take(home, HOST)
+    let slow = at(0x07070707, 7u16)
+    let slink = d.link(slow, public)
+    assert slink > 0
+    assert d.relay.receive(home, carry(slink, 10), d.now, mut d.out) == .Pass(slow)
+    let slot = slink.to_u64() % LINKS
+    let seen_before = d.relay.rooms[0].links[slot].at
+    d.relay.rooms[0].links[slot].bucket = reach.Bucket.full(0, d.now + reach.SECOND)
+    d.now += reach.SECOND
+    assert d.relay.receive(slow, carry(slink, 100), d.now, mut d.out) is .Nothing
+    assert d.relay.rooms[0].links[slot].at == seen_before
+}
