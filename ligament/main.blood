@@ -29,49 +29,65 @@ priv struct Asked {
     priv hidden: bool = false
 }
 
+priv enum Parsed {
+    Help
+    Run(bool, Asked)
+    Bad(str)
+}
+
 pub fn main() -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Signals } {
-    let cmd = std.sys.Env.arg(0) ?? ""
-    if cmd == "--help" || cmd == "-h" {
-        say(USAGE)
-        return 0
-    }
-    let hosts = cmd == "host"
-    let a = read_args() ?? Asked {}
-    if (!hosts && cmd != "join") || a.relay_text == "" || (!hosts && a.link is .None) {
-        say(USAGE)
-        return 2
+    let raw: Vec<str> = []
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(arg) { raw.push(move arg); i += 1 }
+    let (hosts, a) = match parse_args(raw) {
+        .Help => { say(USAGE); return 0 }
+        .Bad(msg) => { if !msg.is_empty() { say("$msg\n") }; say(USAGE); return 2 }
+        .Run(h, asked) => (h, move asked)
     }
     a.relay = reach.resolve_relay(a.relay_text)
-    if a.relay is .None {
-        say("ligament: could not resolve relay \"${a.relay_text}\" to an IPv4 host:port address.")
+    let .Some(relay) = a.relay else {
+        say("ligament: could not resolve relay \"${clean_text(a.relay_text, 128)}\" to an IPv4 host:port address.")
         return 1
-    }
-    // None or one.
-    let packs: Vec<together.Pack> = []
-    if hosts && a.pack != "" {
-        let (p, _) = sign(a.pack) ?? return 1
-        packs.push(move p)
     }
     // Before the second thread, or on Linux that one would be ended by it.
     let stop = std.sys.Signals.open([.Int, .Term, .Hup]) ?? {
         say("ligament: the system does not say when to stop")
         return 1
     }
-    let typed = std.sync.Channel.new<Typed>(4)
     let code: u8 = 1
-    provide { std.tasks.PoolTasks } {
-        scope {
-            let reader = fork { if !hosts || !a.open || a.pack != "" { read_typed(typed, if hosts { a.pack } else { "" }) } }
-            try { code = if hosts { host(a, packs, typed, stop)? } else { join(a, typed, stop)? } } catch {
-                std.sys.IoError { kind, path } => say("ligament: $path ${kind.message()}")
-                std.os.Errno { .. } => say("ligament: the system gives no random bytes")
+    try {
+        // Open keys and sockets before signing so a failed startup never creates or bumps .signed.
+        let keys = Keys.open(a.keys)?
+        let live = reach.Live.open(relay, if hosts { reach.Tunnel.to_game(a.port) } else { reach.Tunnel.for_game(a.port)? })?
+        let packs: Vec<together.Pack> = []
+        let pack_id: Option<PackId> = .None
+        if hosts && a.pack != "" {
+            let .Some((p, _)) = sign(a.pack, .None) else {
+                live.close()
+                stop.close() ?? ()
+                return 1
             }
-            // Whoever waits for something to be typed does not hold us up.
-            std.sys.Process.exit(code)
-            std.tasks.Task.join_ok(move reader)
+            pack_id = .Some(PackId { owner: p.owner, id: p.id })
+            packs.push(move p)
         }
+        let typed = std.sync.Channel.new<Typed>(4)
+        provide { std.tasks.PoolTasks } {
+            scope {
+                let reader = fork { if !hosts || !a.open || a.pack != "" { read_typed(typed, if hosts { a.pack } else { "" }, pack_id) } }
+                try { code = if hosts { host(a, move keys, move live, packs, typed, stop)? } else { join(a, move keys, move live, typed, stop)? } } catch {
+                    std.sys.IoError { kind, path } => say("ligament: $path ${kind.message()}")
+                    std.os.Errno { .. } => say("ligament: the system gives no random bytes")
+                }
+                // Whoever waits for something to be typed does not hold us up.
+                std.sys.Process.exit(code)
+                std.tasks.Task.join_ok(move reader)
+            }
+        }
+        std.sync.Channel.release(move typed)
+    } catch {
+        std.sys.IoError { kind, path } => say("ligament: $path ${kind.message()}")
+        std.os.Errno { .. } => say("ligament: the system gives no random bytes")
     }
-    std.sync.Channel.release(move typed)
     stop.close() ?? ()
     code
 }
@@ -83,28 +99,57 @@ priv fn port_of(text: str) -> Option<u16> {
     if n > 0 && n < 65_536 { .Some(n.to_u16()) } else { .None }
 }
 
-priv fn read_args() -> Option<Asked> needs { std.sys.Env, std.sys.Stdio } {
+priv fn parse_args(args: Vec<str>) -> Parsed {
+    if args.is_empty() { return .Bad("") }
+    let cmd: view str = args[0]
+    if cmd == "--help" || cmd == "-h" { return .Help }
+    if cmd != "host" && cmd != "join" { return .Bad("ligament: unknown command \"${clean_text(cmd, 64)}\".") }
+    let hosts = cmd == "host"
     let a = Asked {}
     let i: u64 = 1
-    while std.sys.Env.arg(i) is .Some(flag) {
+    while i < args.len() {
+        let flag: view str = args[i]
         i += 1
-        if flag == "--open" { a.open = true; continue }
-        if flag == "--always-relay" { a.hidden = true; continue }
-        if !flag.starts_with("--") {
-            a.link = reach.Invite.parse(flag)
-            if a.link is .None { say("That link is not whole. Copy all of it and try again.\n") }
+        if flag == "--help" || flag == "-h" { return .Help }
+        if flag == "--open" {
+            if !hosts { return .Bad("ligament: --open is only for host.") }
+            a.open = true
             continue
         }
-        let value = std.sys.Env.arg(i) ?? return .None
+        if flag == "--always-relay" { a.hidden = true; continue }
+        if !flag.starts_with("-") {
+            if hosts { return .Bad("ligament: unexpected argument \"${clean_text(flag, 64)}\" for host.") }
+            if a.link is .Some(_) { return .Bad("ligament: unexpected extra argument \"${clean_text(flag, 64)}\" for join.") }
+            a.link = reach.Invite.parse(flag)
+            if a.link is .None { return .Bad("That link is not whole. Copy all of it and try again.") }
+            continue
+        }
+        if flag != "--relay" && flag != "--port" && flag != "--name" && flag != "--keys" && flag != "--pack" {
+            return .Bad("ligament: unknown option \"${clean_text(flag, 64)}\".")
+        }
+        if flag == "--pack" && !hosts { return .Bad("ligament: --pack is only for host.") }
+        if flag == "--name" && hosts { return .Bad("ligament: --name is only for join.") }
+        if i >= args.len() { return .Bad("ligament: $flag needs a value.") }
+        let value = args[i].clone()
         i += 1
-        if flag == "--relay" { a.relay_text = value }
-        else if flag == "--port" { a.port = port_of(value) ?? return .None }
-        else if flag == "--name" { a.name = value }
-        else if flag == "--keys" { a.keys = value }
-        else if flag == "--pack" { a.pack = value }
-        else { return .None }
+        if flag == "--relay" {
+            if value.is_empty() { return .Bad("ligament: --relay needs an address.") }
+            a.relay_text = value
+        } else if flag == "--port" {
+            a.port = port_of(value) ?? return .Bad("ligament: invalid --port \"${clean_text(value, 32)}\" (expected 1..65535).")
+        } else if flag == "--name" {
+            a.name = value
+        } else if flag == "--keys" {
+            if value.is_empty() { return .Bad("ligament: --keys needs a file path.") }
+            a.keys = value
+        } else if flag == "--pack" {
+            if value.is_empty() { return .Bad("ligament: --pack needs a file path.") }
+            a.pack = value
+        }
     }
-    .Some(move a)
+    if a.relay_text == "" { return .Bad("ligament: --relay is required.") }
+    if !hosts && a.link is .None { return .Bad("ligament: join needs an invite link.") }
+    .Run(hosts, move a)
 }
 
 priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
@@ -127,11 +172,9 @@ priv enum Typed {
 }
 
 /// Signs the list, and gives the pack and whether it is a new one. If there is none, the owner was told why.
-priv fn sign(list: str) -> Option<(together.Pack, bool)> needs { std.sys.Random, std.sys.Stdio, std.sys.Fs } {
+priv fn sign(list: str, expect: Option<PackId>) -> Option<(together.Pack, bool)> needs { std.sys.Random, std.sys.Stdio, std.sys.Fs } {
     let why = try {
-        let s = Signer.open(list)?
-        let new = s.next()?
-        return .Some(((s.last ?? return .None).clone(), new))
+        return .Some(sign_next(list, expect)?)
     } catch {
         NoPack { why } => why
         std.sys.IoError { kind, path } => "$path ${kind.message()}"
@@ -154,7 +197,7 @@ priv fn called_pack(p: together.Pack) -> str { "\"${p.name}\", revision ${p.revi
 priv fn some_mods(p: together.Pack) -> str { if p.mods.len() == 1 { "1 mod" } else { "${p.mods.len()} mods" } }
 
 /// Runs until they press Ctrl+C.
-priv fn host(a: Asked, packs: Vec<together.Pack>, typed: std.sync.Channel<Typed>, stop: std.sys.SignalWatcher) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Signals } fails { std.sys.IoError, std.os.Errno } {
+priv fn host(a: Asked, move keys: Keys, move live: reach.Live, packs: Vec<together.Pack>, typed: std.sync.Channel<Typed>, stop: std.sys.SignalWatcher) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Signals } fails { std.sys.IoError, std.os.Errno } {
     let relay = a.relay ?? return 2
     let owners: Vec<share.Owner> = []
     for p in packs {
@@ -164,8 +207,6 @@ priv fn host(a: Asked, packs: Vec<together.Pack>, typed: std.sync.Channel<Typed>
         host.turn(.Open)
         owners.push(share.Owner.new(move host))
     }
-    let keys = Keys.open(a.keys)?
-    let live = reach.Live.open(relay, reach.Tunnel.to_game(a.port))?
     let h = reach.Host.new(keys.key, seed()?, reach.Config { relay, hidden: a.hidden, near: live.near(relay), talks: a.pack != "" })
     h.door.devices = std.mem.take(mut keys.devices)
     say_who_sees_what(a)
@@ -235,19 +276,29 @@ priv fn reach.Host.ask(mut h: reach.Host, mut asked: Option<[u8; 32]>, key: u8, 
     }
 }
 
+/// Returns the single trimmed ASCII alphanumeric command character in lowercase, or 0.
+priv fn typed_key(raw: [u8]) -> u8 {
+    let text = std.text.from_utf8_slice(raw) ?? return 0u8
+    let t = text.trim()
+    if t.len() != 1 { return 0u8 }
+    let b = t.byte(0)
+    if !std.text.is_ascii_alnum(b) { return 0u8 }
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
 /// Reads lines until there are no more, and passes on what they mean.
-priv fn read_typed(to: std.sync.Channel<Typed>, list: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Random } {
+priv fn read_typed(to: std.sync.Channel<Typed>, list: str, expect: Option<PackId>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Random } {
     let line = std.bytes.Bytes.new()
     while (std.sys.Stdio.read_in(mut line) ?? 0) > 0 {
-        let first = line.byte(0)
-        if list != "" && (first | 32u8) == 'p' {
-            if sign(list) is .Some(got) {
+        let key = typed_key(line.view_of())
+        if list != "" && key == 'p' {
+            if sign(list, expect) is .Some(got) {
                 let (p, new) = got
                 // It is written down as put out, so it has to get there.
                 if new { let _ = to.send(.Put(move p)) } else { say("The list says what it said before. Nothing was put out.") }
             }
-        } else if std.text.is_ascii_alnum(first) {
-            let _ = to.try_send(.Letter(first | 32u8))
+        } else if key != 0u8 {
+            let _ = to.try_send(.Letter(key))
         }
         line.clear()
     }
@@ -257,27 +308,49 @@ priv fn read_typed(to: std.sync.Channel<Typed>, list: str) needs { std.sys.Stdio
 priv fn letter(typed: std.sync.Channel<Typed>) -> u8 { match typed.try_recv() { .Ok(.Letter(b)) => b, _ => 0u8 } }
 
 /// What was last shown of the pack, to see when something is different.
-@derive(Copy, Eq) priv struct Shown { priv stage: together.Stage = .Meeting, priv world: together.World = .Closed, priv hash: [u8; 32] = [0; 32], priv linked: bool = false }
+@derive(Eq) priv struct Shown { priv stage: together.Stage = .Meeting, priv world: together.World = .Closed, priv hash: [u8; 32] = [0; 32], priv split: [u8; 32] = [0; 32], priv linked: bool = false }
 
 /// What a launcher would show now, and what only a launcher can do about it.
-priv fn words_for(f: share.Follower, now: u64) -> str {
-    let .Some(it) = f.guest.follow else { return "The host shares no pack here, so have the same mods as they do." }
-    let stage = f.guest.stage(now)
+priv fn words_for(f: share.Follower, now: u64) -> str { words_for_guest(f.guest, f.is_linked(), now) }
+
+priv fn words_for_guest(g: together.Guest, linked: bool, now: u64) -> str {
+    let .Some(it) = g.follow else { return "The host shares no pack here, so have the same mods as they do." }
+    let stage = g.stage(now)
     let named = "$stage".replace("Stage.", "")
     let c = it.change(together.Mine {}, unchecked(it.seen))
-    if !f.is_linked() { return "The host does not share ${called_pack(it.seen)}, any more." }
+    if !linked { return "The host does not share ${called_pack(it.seen)}, any more." }
     match stage {
-        .Offer | .Behind => "\nThe host plays ${called_pack(it.seen)}.\nStage:  $named\nButton: ${f.guest.button(c, false, { id => id.clone() }) ?? "none"}\nLine:   ${c.line({ id => id.clone() })}\nNobody has asked the registry yet, so what these mods may do and how much there is to download is not known here.\nType y and Enter to press the button."
+        .Offer | .Behind => {
+            let btn = g.button(c, false, { id => id.clone() })
+            let prompt = if btn is .Some(_) { "\nType y and Enter to press the button." } else { "" }
+            "\nThe host plays ${called_pack(it.seen)}.\nStage:  $named\nButton: ${btn ?? "none"}\nLine:   ${c.line({ id => id.clone() })}\nNobody has asked the registry yet, so what these mods may do and how much there is to download is not known here.$prompt"
+        }
+        .Split => {
+            let other = if it.split is .Some(p) { called_pack(p) } else { "another revision" }
+            "\nStage:  $named\nThe host now offers $other, which does not follow from ${called_pack(it.seen)} (the pack history split).\nType y and Enter to switch to what the host has now (you will still be asked before applying its change), or leave it alone to stay."
+        }
         .Get => "\nStage:  $named\nYou said yes to ${called_pack(it.seen)}. This is where a launcher fetches ${some_mods(it.seen)}, checks what came and starts the game. This program does not: nothing on your computer has changed."
         _ => "\nStage:  $named"
     }
 }
 
+/// Applies a `y` press strictly to the stage and pack hash the player was last shown.
+priv fn press_shown(mut f: share.Follower, shown: Shown, now: u64) -> bool {
+    if shown.stage is .Split {
+        let .Some(it) = f.guest.follow else { return false }
+        let .Some(sp) = it.split else { return false }
+        if it.seen.hash != shown.hash || sp.hash != shown.split { return false }
+        f.guest.settle()
+        return true
+    }
+    let .Some(c) = offered(f) else { return false }
+    if c.hash != shown.hash || f.guest.button(c, false, { id => id.clone() }) is .None { return false }
+    f.guest.press(c, now)
+}
+
 /// Runs until it is over, or until they press Ctrl+C.
-priv fn join(a: Asked, typed: std.sync.Channel<Typed>, stop: std.sys.SignalWatcher) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Signals } fails { std.sys.IoError, std.os.Errno } {
+priv fn join(a: Asked, move keys: Keys, move live: reach.Live, typed: std.sync.Channel<Typed>, stop: std.sys.SignalWatcher) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, std.os.Errno } {
     let (relay, link) = (a.relay ?? return 2, a.link ?? return 2)
-    let keys = Keys.open(a.keys)?
-    let live = reach.Live.open(relay, reach.Tunnel.for_game(a.port)?)?
     let config = reach.Config { relay, hidden: a.hidden, near: live.near(relay) }
     let g = reach.Guest.new(keys.key, seed()?, link, a.name, std.num.max(std.sys.Clock.wall().ns, 0).to_u64(), move config) ?? {
         say(why(.BadInvite))
@@ -298,17 +371,20 @@ priv fn join(a: Asked, typed: std.sync.Channel<Typed>, stop: std.sys.SignalWatch
         f.turn(mut g.node, live.now)
         // A yes is to what they were shown, which is not always the newest.
         let key = letter(typed)
-        if key == 'y' && offered(f) is .Some(c) {
-            if c.hash == shown.hash { let _ = f.guest.press(c, live.now) }
+        if key == 'y' && !press_shown(mut f, shown, live.now) {
+            if (shown.stage is .Offer || shown.stage is .Behind) && offered(f) is .Some(c) && c.hash == shown.hash && f.guest.button(c, false, { id => id.clone() }) is .None {
+                say("There is no button to press right now.")
+            }
         }
         let seen: [u8; 32] = if f.guest.follow is .Some(it) { it.seen.hash } else { [0; 32] }
-        let is = Shown { stage: f.guest.stage(live.now), world: f.guest.world, hash: seen, linked: f.is_linked() }
+        let split: [u8; 32] = if f.guest.follow is .Some(it) && it.split is .Some(sp) { sp.hash } else { [0; 32] }
+        let is = Shown { stage: f.guest.stage(live.now), world: f.guest.world, hash: seen, split, linked: f.is_linked() }
         if is != shown && (is.stage != .Meeting || !is.linked) {
             let new = words_for(f, live.now)
             if new != words { say(new) }
             words = move new
         }
-        shown = is
+        shown = move is
         live.say { mut out, now => g.send(mut out, now) }
         for e in std.mem.take(mut g.node.events) {
             if e is .Joined { .. } { say("You are in. In Minecraft, choose Multiplayer, then Direct Connection, and type:\n\n  localhost:${live.tunnel.port}\n") } else { say_event(e) }
@@ -343,4 +419,63 @@ priv fn why(w: reach.Why) -> str {
         .Silent => "The connection was lost."
         .Left => "They closed the connection."
     }
+}
+
+test "parse_args handles help, subcommand flags, bad values and stray positionals" {
+    assert parse_args(["--help"]) is .Help
+    assert parse_args(["-h"]) is .Help
+    assert parse_args(["host", "--help"]) is .Help
+    assert parse_args(["host", "-h"]) is .Help
+    assert parse_args(["join", "--help"]) is .Help
+    assert parse_args(["join", "-h"]) is .Help
+
+    let h = parse_args(["host", "--relay", "127.0.0.1:4433", "--port", "25565", "--open", "--pack", "pack.txt", "--always-relay"])
+    assert h is .Run(true, a) && a.open && a.hidden && a.pack == "pack.txt" && a.port == 25_565u16
+
+    let cases: Vec<(Vec<str>, str)> = [
+        (["host", "bogusarg", "--relay", "127.0.0.1:4433"], "unexpected argument"),
+        (["host", "--relay", "127.0.0.1:4433", "--name", "Ada"], "--name is only for join"),
+        (["host", "--relay", "127.0.0.1:4433", "--port", "0"], "invalid --port"),
+        (["host", "--relay", "127.0.0.1:4433", "--unknown"], "unknown option"),
+        (["host", "--relay"], "--relay needs a value"),
+        (["host"], "--relay is required"),
+        (["join", "--relay", "127.0.0.1:4433", "--open"], "--open is only for host"),
+        (["join", "--relay", "127.0.0.1:4433", "--pack", "p.txt"], "--pack is only for host"),
+        (["join", "not-a-link", "--relay", "127.0.0.1:4433"], "not whole"),
+        (["join", "--relay", "127.0.0.1:4433"], "invite link"),
+        (["nope"], "unknown command"),
+    ]
+    for (args, needle) in cases {
+        let got = parse_args(args)
+        assert got is .Bad(msg) && msg.contains(needle)
+    }
+
+    assert typed_key(b"p\n") == 'p' && typed_key(b" P \r\n") == 'p' && typed_key(b"y\n") == 'y'
+    assert typed_key(b"please wait\n") == 0u8 && typed_key(b"yes\n") == 0u8 && typed_key(b"\n") == 0u8
+}
+
+test "words_for and press_shown handle Button: none and Stage.Split" {
+    let p1 = together.Pack.new([7; 32], [1; 16], "Alex", "26.4.1", [])?
+    let p2 = p1.next([7; 32], "Alex", "26.5", [])? ?? fail together.Refused {}
+    let fork_p = p1.next([7; 32], "Alex", "26.4.1", [together.Mod.new("zoom", "1", "client", [together.Layer { kind: "code", blake3: SUM, size: 1 }])])? ?? fail together.Refused {}
+
+    // Current pack with a closed world has Button: none and must omit the press prompt.
+    let g_idle = together.Guest.new("Sam", .Some(together.Follow { seen: p1.clone(), have: .Some(p1.clone()) }))
+    let idle_words = words_for_guest(g_idle, true, 0)
+    assert idle_words.contains("Button: none") && !idle_words.contains("Type y and Enter")
+    let f_idle = share.Follower.new(move g_idle)
+    let shown_idle = Shown { stage: .Offer, world: .Closed, hash: p1.hash, linked: true }
+    assert !press_shown(mut f_idle, shown_idle, 0)
+
+    // Split explains the fork, refuses a stale split hash, and settles on matching y.
+    let fol = together.Follow { seen: p2.clone(), have: .Some(p2.clone()) }
+    assert fol.hear(fork_p.clone()) && fol.split is .Some(_)
+    let g_split = together.Guest.new("Sam", .Some(move fol))
+    let split_words = words_for_guest(g_split, true, 0)
+    assert split_words.contains("Stage:  Split") && split_words.contains("split") && split_words.contains("Type y and Enter")
+    let f_split = share.Follower.new(move g_split)
+    let stale = Shown { stage: .Split, world: .Open, hash: p2.hash, split: [9; 32], linked: true }
+    assert !press_shown(mut f_split, stale, 0) && f_split.guest.stage(0) is .Split
+    let cur = Shown { stage: .Split, world: .Open, hash: p2.hash, split: fork_p.hash, linked: true }
+    assert press_shown(mut f_split, cur, 0) && f_split.guest.stage(0) is .Offer
 }
