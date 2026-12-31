@@ -278,11 +278,32 @@ pub fn Host.decide(mut h: Host, who: [u8; 32], yes: bool, now: u64, wall: u64 = 
     if move h.door.decide(who, yes, at) is .Some(k) { h.admit(move k, now) }
 }
 
-/// Shuts a device out, now and later. Another link does not let it back in.
-pub fn Host.block(mut h: Host, who: [u8; 32]) {
-    h.door.block(who)
-    for p in mut h.node.peers { if p.who == who { p.session.leave() } }
+/// Shuts a device out, now and later. Another link does not let it back in. Returns `false` if all
+/// 256 device slots already hold blocked devices; pending and active peers for `who` are still
+/// dropped and existing blocked entries stay in place.
+pub fn Host.try_block(mut h: Host, who: [u8; 32]) -> bool {
+    let kept = h.door.try_block(who)
+    let i: u64 = 0
+    while i < h.node.peers.len() {
+        if h.node.peers[i].who != who { i += 1; continue }
+        if !h.node.peers[i].arrived || (h.node.peers[i].on == 0 && !h.node.place.carries) {
+            let arrived = h.node.peers[i].arrived
+            let name = h.node.peers[i].name.clone()
+            h.node.peers[i].session.over()
+            let _ = h.node.peers.try_remove(i)
+            if arrived { h.node.tell(.Gone { name, why: .Left }) }
+            continue
+        }
+        h.node.peers[i].leaving = true
+        h.node.peers[i].session.leave()
+        i += 1
+    }
+    kept
 }
+
+/// Shuts a device out, now and later. Another link does not let it back in. Existing blocked
+/// entries are never evicted when the 256-entry table is full; use `try_block` to learn whether it fit.
+pub fn Host.block(mut h: Host, who: [u8; 32]) { let _ = h.try_block(who) }
 
 pub fn Host.send(mut h: Host, mut out: std.bytes.Bytes, now: u64) -> Option<std.sys.SocketAddr> {
     h.door.sweep(now)

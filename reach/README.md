@@ -45,7 +45,7 @@ What happened is in `node.events`, who waits for a yes or no in `door.knocks`, a
 | --- | --- |
 | Friends at once | 7 |
 | Connections of one friend at once | 4, and the talk. The game needs one, and one more to look at the list of worlds |
-| Invites, known devices, waiting knocks | 16, 256, 8 |
+| Invites, known devices, waiting knocks | 16, 256 (blocked entries are never evicted; `try_block` reports when full), 8 |
 | Knocks looked into | 16 a second, and 16 more from those who returned a cookie |
 | A direct way that is dead | Noticed after 3 seconds. The relay has it from there and nothing is lost |
 | A friend who is gone without a goodbye | Missed after 30 seconds |
