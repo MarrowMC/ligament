@@ -486,3 +486,54 @@ test "an acknowledgement stops when a gap is wider than u32, and limits never ov
     p.took(Sent { at: 0, live: true }, std.u64.MAX, 1_000)
     assert p.best == 1_000 && p.srtt == 1_000
 }
+
+test "a broken acknowledgement leaves flight untouched and lets the session say goodbye" {
+    let w = world(12, Weather {})
+    let id = w.a.open(false) ?? return assert false
+    w.a.pace.cwnd = CWND_MAX
+    let out = std.bytes.Bytes.new()
+    for _ in 0..FLIGHT_MAX {
+        let _ = w.a.write(id, b"a")
+        out.clear()
+        w.now += 10 * MS
+        w.a.heard_at = w.now
+        assert w.a.send(mut out, w.now)
+    }
+    assert w.a.count == FLIGHT_MAX && w.a.first == 0
+    let (flying_before, known_before) = (w.a.pace.flying, w.a.known)
+
+    // First span covers every in-flight packet; second span runs past packet 0.
+    let frame = std.bytes.Bytes.new()
+    frame.push_byte(ACK)
+    frame.push_u64_le(FLIGHT_MAX - 1)
+    frame.push_u32_le(0u32)
+    frame.push_byte(2u8)
+    frame.push_u32_le(0u32)
+    frame.push_u32_le(FLIGHT_MAX.to_u32())
+    frame.push_u32_le(1u32)
+    frame.push_u32_le(0u32)
+    let pkt = sealed(w.b, w.b.theirs, 0, frame)
+    assert w.a.receive(pkt, w.now)
+    assert w.a.leaving
+    assert w.a.pace.flying == flying_before && w.a.known == known_before && w.a.first == 0
+
+    // Sending the goodbye packets with a full flight ring must not underflow flying bytes.
+    for _ in 0..BYES {
+        out.clear()
+        assert w.a.send(mut out, w.now)
+    }
+    assert w.a.byes == 0
+
+    // Losing an already-settled, out-of-range, or empty-ring packet is a no-op.
+    let u = world(13, Weather {})
+    u.a.lose(0, u.now)
+    let sid = u.a.open(false) ?? return assert false
+    let _ = u.a.write(sid, b"hi")
+    out.clear()
+    assert u.a.send(mut out, u.now)
+    u.a.lose(0, u.now)
+    assert u.a.pace.flying == 0
+    u.a.lose(0, u.now)
+    u.a.lose(99, u.now)
+    assert u.a.pace.flying == 0
+}

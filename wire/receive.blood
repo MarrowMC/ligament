@@ -135,6 +135,15 @@ priv fn Session.on_ack(mut s: Session, mut r: Reader, frames: [u8], now: u64) {
     r.at += 13
     // Nobody can have a packet that was never sent.
     if top >= s.count || n > ACK_SPANS || frames.len() - r.at < n * 8 { r.fate = .Broken; return }
+    // Check every span before changing flight or pacing state so a broken frame leaves nothing half-settled.
+    let left = top + 1
+    for k in 0..n {
+        let off = r.at + k * 8
+        let gap = std.bytes.load_u32_le(frames, off).to_u64()
+        let run = std.bytes.load_u32_le(frames, off + 4).to_u64()
+        if gap + run > left { r.fate = .Broken; return }
+        left -= gap + run
+    }
     if top >= s.first { s.pace.took(s.flight[top & (s.flight.len() - 1)], held, now) }
     top += 1
     if top > s.known { s.known = top }
@@ -142,7 +151,6 @@ priv fn Session.on_ack(mut s: Session, mut r: Reader, frames: [u8], now: u64) {
         let gap = std.bytes.load_u32_le(frames, r.at).to_u64()
         let run = std.bytes.load_u32_le(frames, r.at + 4).to_u64()
         r.at += 8
-        if gap + run > top { r.fate = .Broken; return }
         top -= gap
         for k in std.num.max(top - run, s.first)..top { s.arrived(k) }
         top -= run
@@ -182,10 +190,13 @@ pub fn Session.sweep(mut s: Session, now: u64) {
 
 /// Marks packet `number` as lost and queues its contents again.
 @cold pub fn Session.lose(mut s: Session, number: u64, now: u64) {
+    if s.flight.is_empty() || number < s.first || number >= s.count { return }
     let i = number & (s.flight.len() - 1)
+    if !s.flight[i].live { return }
+    let p = s.flight[i]
     s.flight[i].live = false
-    s.pace.lost(s.flight[i], now)
-    s.again(s.flight[i])
+    s.pace.lost(p, now)
+    s.again(p)
 }
 
 /// Advances past settled packets at the front of `flight`.
