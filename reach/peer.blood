@@ -26,6 +26,8 @@ priv const TRY_MOST: u64 = 5 * SECOND
 priv const LOOK: u64 = 10 * SECOND
 /// How long a guest that was let in may take to say something.
 priv const ARRIVE: u64 = 10 * SECOND
+/// Probe echoes sent to one friend in a second.
+priv const ECHO_RATE: u64 = 32
 
 /// One way to a friend and when it was last probed or proven.
 pub struct Path {
@@ -60,6 +62,8 @@ pub struct Peer {
     priv dice: Dice
     /// New ways cost one each, or a friend could have us send to as many strangers as they name.
     priv tries: Bucket = Bucket { left: 16, at: 0 }
+    /// Probe echoes are bounded per friend so one busy peer cannot crowd out others.
+    priv echoes: Bucket = Bucket { left: ECHO_RATE, at: 0 }
     /// We are the guest and they are the host.
     priv dialled: bool
     /// Something of theirs arrived, so they have the keys and the answer was not to a recording.
@@ -78,6 +82,7 @@ pub struct Peer {
     /// The knock that began it and its answer, for when the answer is lost.
     priv knock: [u8; 16] = [0; 16]
     priv answer: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv answered: u64 = 0
 }
 
 /// Starts tracking a friend over their first way, the relay.
@@ -226,7 +231,7 @@ pub fn Peer.hear(mut p: Peer, way: Way, packet: [u8], mine: Vec<std.sys.SocketAd
         if p.paths[i].way == way { p.paths[i].heard = now }
         if body.byte(0) == ECHOES && p.paths[i].way == way && p.paths[i].mark == mark { p.prove(i, now) }
     }
-    if body.byte(0) == ASKS {
+    if body.byte(0) == ASKS && p.echoes.take(1, ECHO_RATE, ECHO_RATE, now) {
         way.open(mut out)
         p.probe(ECHOES, mark, mine, mut out)
     }

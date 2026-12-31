@@ -1,0 +1,112 @@
+namespace reach
+
+priv fn make_pair(seed: u8) -> (Host, Guest, Invite, u64) fails { wire.Refused } {
+    let host = Host.new([seed; 32], [seed + 1u8; 32], Config { relay: RELAY })
+    seat(mut host.node.place, 0u32)
+    let inv = host.invite(Terms { one_use: false, ask_first: false })
+    let guest = Guest.new(ADA, [seed + 2u8; 32], inv, "Ada", 1, Config { relay: RELAY })?
+    seat(mut guest.node.place, 8u32)
+    let (buf, now): (std.bytes.Bytes, u64) = (std.bytes.Bytes.new(), 5 * SECOND)
+    for _ in 0..20 {
+        now += 100 * MS
+        while guest.send(mut buf, now) is .Some(_) { host.receive(RELAY, buf, now, 1_000) }
+        while host.send(mut buf, now) is .Some(_) { guest.receive(RELAY, buf, now) }
+    }
+    (move host, move guest, inv, now)
+}
+
+priv fn carried_knock(host_pub: [u8; 32], link: u32, key_byte: u8, mut dice: Dice) -> std.bytes.Bytes fails { wire.Refused } {
+    let guess = Invite { host: host_pub, secret: [5; 32], terms: Terms { one_use: false, ask_first: false } }
+    let d = Dialling.new([key_byte; 32], guess, "", 1, mut dice)?
+    let b = std.bytes.Bytes.new()
+    Way { at: RELAY, link }.open(mut b)
+    b.push_bytes(d.knock)
+    move b
+}
+
+test "relay keepalives, handshake answers and peer traffic stay ahead of a full letter queue" {
+    let (host, guest, inv, now) = make_pair(10u8)?
+    assert host.node.peers.len() == 1 && guest.node.peers.len() == 1
+    let out = std.bytes.Bytes.new()
+    while host.send(mut out, now) is .Some(_) {}
+
+    // Fill the best-effort letter queue with cookie replies.
+    let k = carried_knock(inv.host, 77u32, 9u8, mut host.node.dice)?
+    for _ in 0..WORK { host.receive(RELAY, k, now, 1_000) }
+    while host.send(mut out, now) is .Some(_) {}
+    for _ in 0..LETTERS { host.receive(RELAY, k, now, 1_000) }
+    assert host.node.letters.len() == LETTERS
+
+    // Also queue a real handshake answer for Bob while letters is full.
+    let bob = Guest.new(BOB, [15; 32], inv, "Bob", 1, Config { relay: RELAY })?
+    seat(mut bob.node.place, 9u32)
+    let bk = std.bytes.Bytes.new()
+    assert bob.send(mut bk, now) is .Some(_)
+    // Advance one second so the DH bucket refills, and make a relay HOLD and a peer packet due.
+    now += SECOND
+    host.receive(RELAY, bk, now, 1_000)
+    assert host.node.answers.len() == 1
+    host.node.place.next = now
+    let sid = host.node.peers[0].session.open(false) ?? return assert false
+    let _ = host.node.peers[0].session.write(sid, b"hello")
+
+    // First send is HOLD, second is Bob's ANSWER, and Ada's peer packet goes out within the first few sends.
+    assert host.send(mut out, now) is .Some(_)
+    assert out.byte(0) == HOLD
+    assert host.send(mut out, now) is .Some(_)
+    assert std.bytes.load_u32_le(out, 1) == 9u32 && out.byte(CARRY_OVER) == ANSWER
+    let saw_ada = false
+    for _ in 0..4 {
+        if host.send(mut out, now) is .Some(_) && std.bytes.load_u32_le(out, 1) == 8u32 { saw_ada = true }
+    }
+    assert saw_ada
+}
+
+test "best-effort letters drain in FIFO order and cookie and echo replies are bounded" {
+    let (host, guest, inv, now) = make_pair(20u8)?
+    let out = std.bytes.Bytes.new()
+    while host.send(mut out, now) is .Some(_) {}
+
+    // Drain FIFO: two knocks from distinct links come back in arrival order.
+    let k1 = carried_knock(inv.host, 41u32, 11u8, mut host.node.dice)?
+    let k2 = carried_knock(inv.host, 42u32, 12u8, mut host.node.dice)?
+    host.receive(RELAY, k1, now, 1_000)
+    host.receive(RELAY, k2, now, 1_000)
+    assert host.send(mut out, now) is .Some(_) && std.bytes.load_u32_le(out, 1) == 41u32
+    assert host.send(mut out, now) is .Some(_) && std.bytes.load_u32_le(out, 1) == 42u32
+
+    // Cookie replies in a single instant are bounded by COOKIES.
+    now += 2 * SECOND
+    while host.send(mut out, now) is .Some(_) {}
+    let cookies: u64 = 0
+    for _ in 0..(WORK + COOKIES + 40) {
+        host.receive(RELAY, k1, now, 1_000)
+        while host.send(mut out, now) is .Some(_) {
+            if out.byte(CARRY_OVER + 1) == SAY_COOKIE { cookies += 1 }
+        }
+    }
+    assert cookies == COOKIES
+
+    // Per-peer probe echoes in a single instant are bounded by ECHO_RATE.
+    let echoes: u64 = 0
+    let (key, num) = (guest.node.peers[0].seal_key, host.node.peers[0].number)
+    for n in 0..(ECHO_RATE + 20) {
+        let p = std.bytes.Bytes.new()
+        let count = 1_000 + n
+        p.push_u32_le(PROBE.to_u32())
+        p.push_u32_le(num)
+        p.push_u64_le(count)
+        let head = [x for x in p.view_of()]
+        let body = Vec.filled(BODY, 0u8)
+        body[0] = ASKS
+        std.crypto.chacha20_poly1305_seal(key, nonce_of(count), head, body, mut p)?
+        let carried = std.bytes.Bytes.new()
+        Way { at: RELAY, link: 8u32 }.open(mut carried)
+        carried.push_bytes(p)
+        host.receive(RELAY, carried, now, 1_000)
+        while host.send(mut out, now) is .Some(_) {
+            if out.byte(CARRY_OVER) == PROBE { echoes += 1 }
+        }
+    }
+    assert echoes == ECHO_RATE
+}
