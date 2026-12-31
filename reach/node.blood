@@ -266,7 +266,11 @@ pub fn Guest.new(key: [u8; 32], seed: [u8; 32], to: Invite, name: str, when: u64
 }
 
 pub fn Guest.receive(mut g: Guest, from: std.sys.SocketAddr, datagram: [u8], now: u64) {
-    let way = g.node.receive(from, datagram, now) ?? return
+    let had_link = g.node.place.link != 0
+    let got_way = g.node.receive(from, datagram, now)
+    // Give knocking its own full window once the relay hands out a link, while still bounding a dead relay.
+    if !had_link && g.node.place.link != 0 { g.dialling.heard = .Some(now) }
+    let way = got_way ?? return
     let msg: [u8] = datagram[CARRY_OVER..]
     if !g.node.peers.is_empty() || g.node.over is .Some(_) { return }
     if msg[0] == WORD {

@@ -1,0 +1,113 @@
+namespace reach
+
+test "a fresh relay cookie resends at once after lost asks, without spinning" {
+    let p = Place { relay: RELAY, key: .None, host: [2; 32] }
+    let out = std.bytes.Bytes.new()
+    let now: u64 = 10 * SECOND
+    // Lose three ASKs so p.tries >= 3 and backoff is already at ASK_MOST.
+    for _ in 0..4 {
+        out.clear()
+        p.write(mut out, now)
+        now += 100 * MS
+    }
+    assert p.tries == 4 && p.next > now
+
+    // First new cookie triggers an immediate resend despite p.tries >= 3.
+    let c1 = Vec.filled(17, 1u8)
+    c1[0] = COOKIE
+    assert p.hear(c1, now) == .Same
+    assert p.next == now && !p.asked
+
+    // Sending with c1 and getting the same c1 back does not spin.
+    out.clear()
+    p.write(mut out, now)
+    let wait1 = p.next
+    assert wait1 > now
+    assert p.hear(c1, now) == .Same
+    assert p.next == wait1
+
+    // A second distinct cookie (rotation) still gets one immediate resend; a third waits for backoff.
+    now = wait1
+    out.clear()
+    p.write(mut out, now)
+    let c2 = Vec.filled(17, 2u8)
+    c2[0] = COOKIE
+    assert p.hear(c2, now) == .Same
+    assert p.next == now
+
+    out.clear()
+    p.write(mut out, now)
+    let wait2 = p.next
+    let c3 = Vec.filled(17, 3u8)
+    c3[0] = COOKIE
+    assert p.hear(c3, now) == .Same
+    assert p.next == wait2
+}
+
+test "duplicate NONE NotHosting packets do not exhaust EMPTY in one burst" {
+    let p = Place { relay: RELAY, key: .None, host: [3; 32] }
+    p.cookie = [7; 16]
+    let out = std.bytes.Bytes.new()
+    let now: u64 = 5 * SECOND
+    p.write(mut out, now)
+
+    let none = std.bytes.Bytes.new()
+    none.push_byte(NONE)
+    none.push_bytes([7u8; 16])
+    none.push_byte(Why.NotHosting.code())
+
+    for _ in 0..10 {
+        assert p.hear(none, now) == .Same
+    }
+    assert p.empty == 1 && !p.asked && p.next == now + SECOND
+
+    // After EMPTY distinct retries spaced by a second, the next NONE reports NotHosting.
+    for _ in 1..EMPTY {
+        now = p.next
+        out.clear()
+        p.write(mut out, now)
+        assert p.hear(none, now) == .Same
+    }
+    now = p.next
+    out.clear()
+    p.write(mut out, now)
+    assert p.hear(none, now) == .No(.NotHosting)
+}
+
+test "guest patience resets once a relay link is given, and still bounds a dead relay" {
+    let s = street(20)
+    let link = s.host.invite(Terms { one_use: false, ask_first: false })
+    let g = Guest.new(ADA, [4; 32], link, "Ada", 1, Config { relay: RELAY })?
+    let out = std.bytes.Bytes.new()
+    let now: u64 = 5 * SECOND
+    assert g.send(mut out, now) is .Some(_)
+    assert g.node.place.link == 0u32
+
+    // Spend 10s acquiring a relay link (still under PATIENCE = 15s).
+    now += 10 * SECOND
+    let given = std.bytes.Bytes.new()
+    given.push_byte(GIVEN)
+    given.push_bytes([0u8; 16])
+    given.push_byte(1u8)
+    push_address(mut given, RELAY)
+    given.push_u32_le(9u32)
+    g.receive(RELAY, given, now)
+    assert g.node.place.link == 9u32
+
+    // 10s after GIVEN (20s total) is still inside the fresh knocking window.
+    now += 10 * SECOND
+    let _ = g.send(mut out, now)
+    assert g.node.over is .None
+
+    // 5s later (15s after GIVEN) times out with NoAnswer.
+    now += 5 * SECOND
+    assert g.send(mut out, now) is .None
+    assert g.node.over == .Some(.NoAnswer)
+
+    // A dead relay that never grants a link still times out after PATIENCE.
+    let dead = Guest.new(BOB, [5; 32], link, "Bob", 2, Config { relay: RELAY })?
+    let t0: u64 = SECOND
+    assert dead.send(mut out, t0) is .Some(_)
+    assert dead.send(mut out, t0 + PATIENCE) is .None
+    assert dead.node.over == .Some(.NoAnswer)
+}
