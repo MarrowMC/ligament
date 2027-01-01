@@ -198,6 +198,7 @@ priv fn some_mods(p: together.Pack) -> str { if p.mods.len() == 1 { "1 mod" } el
 
 /// Runs until they press Ctrl+C.
 priv fn host(a: Asked, move keys: Keys, move live: reach.Live, packs: Vec<together.Pack>, typed: std.sync.Channel<Typed>, stop: std.sys.SignalWatcher) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Signals } fails { std.sys.IoError, std.os.Errno } {
+    defer live.close()
     let relay = a.relay ?? return 2
     let owners: Vec<share.Owner> = []
     for p in packs {
@@ -350,6 +351,7 @@ priv fn press_shown(mut f: share.Follower, shown: Shown, now: u64) -> bool {
 
 /// Runs until it is over, or until they press Ctrl+C.
 priv fn join(a: Asked, move keys: Keys, move live: reach.Live, typed: std.sync.Channel<Typed>, stop: std.sys.SignalWatcher) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, std.os.Errno } {
+    defer live.close()
     let (relay, link) = (a.relay ?? return 2, a.link ?? return 2)
     let config = reach.Config { relay, hidden: a.hidden, near: live.near(relay) }
     let g = reach.Guest.new(keys.key, seed()?, link, a.name, std.num.max(std.sys.Clock.wall().ns, 0).to_u64(), move config) ?? {

@@ -79,13 +79,20 @@ test "a relay address may be a hostname or an IPv4 address, and always needs a p
     }
 }
 
+priv fn open_refused(relay: std.sys.SocketAddr) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    match try Live.open(relay, Tunnel.to_game(25_565u16)) {
+        .Ok(l) => { l.close(); false }
+        .Err(_) => true
+    }
+}
+
 test "live refuses an IPv6 or port-zero relay instead of dropping every packet" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        assert (try Live.open(std.sys.SocketAddr.localhost_v6(443u16), Tunnel.to_game(25_565u16))).is_err()
-        assert (try Live.open(std.sys.SocketAddr.localhost(0u16), Tunnel.to_game(25_565u16))).is_err()
-        assert (try Live.open(std.sys.SocketAddr.unspecified(443u16), Tunnel.to_game(25_565u16))).is_err()
-        assert (try Live.open(std.sys.SocketAddr.parse("224.0.0.1:443")?, Tunnel.to_game(25_565u16))).is_err()
-        assert (try Live.open(std.sys.SocketAddr.parse("255.255.255.255:443")?, Tunnel.to_game(25_565u16))).is_err()
+        assert open_refused(std.sys.SocketAddr.localhost_v6(443u16))
+        assert open_refused(std.sys.SocketAddr.localhost(0u16))
+        assert open_refused(std.sys.SocketAddr.unspecified(443u16))
+        assert open_refused(std.sys.SocketAddr.parse("224.0.0.1:443")?)
+        assert open_refused(std.sys.SocketAddr.parse("255.255.255.255:443")?)
     }
 }
 
@@ -93,6 +100,7 @@ test "live near advertises only loopback for a local relay, and wait reaches due
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
         let relay = std.sys.SocketAddr.localhost(4433u16)
         let l = Live.open(relay, Tunnel.to_game(25_565u16))?
+        defer l.close()
         let near = l.near(relay)
         assert near.len() == 1
         assert near[0].ip() == std.sys.SocketAddr.localhost(0u16).ip() && near[0].port() != 0u16
@@ -101,17 +109,19 @@ test "live near advertises only loopback for a local relay, and wait reaches due
         let due = start + 10 * MS
         l.wait(due)?
         assert std.sys.Clock.now() >= due
-        l.close()
     }
 }
 
 test "tunnel for_game falls back on a busy port and live pump reaps before greeting" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
         let first = Tunnel.for_game(0u16)?
-        assert first.port != 0u16
-        let second = Tunnel.for_game(first.port)?
-        assert second.port != 0u16 && second.port != first.port
-        if second.listener is .Some(fd) { close(fd) }
+        let port = first.port
+        assert port != 0u16
+        let l = Live.open(std.sys.SocketAddr.localhost(4433u16), move first)?
+        defer l.close()
+        let second = Tunnel.for_game(port)?
+        assert second.port != 0u16 && second.port != port
+        second.close()
 
         // Put a peer at PIPES with one already-finished pipe, connect a new client, and pump once.
         let host = Host.new([1; 32], [2; 32], Config { relay: RELAY })
@@ -126,11 +136,10 @@ test "tunnel for_game falls back on a busy port and live pump reaps before greet
             while host.send(mut buf, now) is .Some(_) { guest.receive(RELAY, buf, now) }
         }
         assert guest.node.peers.len() == 1 && guest.node.peers[0].arrived
-        let port = first.port
-        let l = Live.open(std.sys.SocketAddr.localhost(4433u16), move first)?
-        let clients: Vec<i32> = []
+        let clients: Vec<std.os.Fd> = []
+        defer std.Vec.drain_with(move clients, { move c => std.sys.Net.close_quiet(move c) })
         for _ in 0..PIPES {
-            clients.push(std.os.into_raw(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?))
+            clients.push(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?)
         }
 
         l.pump(mut guest.node)
@@ -144,15 +153,13 @@ test "tunnel for_game falls back on a busy port and live pump reaps before greet
         assert l.tunnel.pipes.len() == PIPES
         assert !l.tunnel.pipes.any({ p => p.token == dead_token })
         std.sys.Net.close_quiet(move extra)
-        for c in clients { close(c) }
-        l.close()
     }
 }
 
 priv layer DenyListenNet(fail_local_port: bool): std.sys.Net {
     fn socket(_f: std.sys.IpFamily, _k: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
     fn listen(addr: std.sys.SocketAddr, _o: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
-        if fail_local_port { return std.os.from_raw(77) }
+        if fail_local_port { return std.os.Fd.virtual(77u32) ?? fail std.sys.io(.Invalid, "virtual") }
         fail std.sys.io(.Denied, addr.text())
     }
     fn accept(_l: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail std.sys.io(.Denied, "") }
@@ -184,11 +191,19 @@ priv layer DenyListenNet(fail_local_port: bool): std.sys.Net {
 
 test "tunnel for_game propagates non-EADDRINUSE listen errors and local_port errors" {
     provide { DenyListenNet(false) } {
-        let r = try Tunnel.for_game(80u16)
-        assert r is .Err(std.sys.IoError { kind: .Denied, .. })
+        let denied = match try Tunnel.for_game(80u16) {
+            .Err(std.sys.IoError { kind: .Denied, .. }) => true
+            .Ok(t) => { t.close(); false }
+            .Err(_) => false
+        }
+        assert denied
     }
     provide { DenyListenNet(true) } {
-        let r = try Tunnel.for_game(25_565u16)
-        assert r is .Err(std.sys.IoError { kind: .Invalid, .. })
+        let invalid = match try Tunnel.for_game(25_565u16) {
+            .Err(std.sys.IoError { kind: .Invalid, .. }) => true
+            .Ok(t) => { t.close(); false }
+            .Err(_) => false
+        }
+        assert invalid
     }
 }
