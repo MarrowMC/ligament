@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  BLOOD_VERSION: "0.0.29"
-  BLOOD_ARCHIVE_SHA256: "9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083"
+  BLOOD_VERSION: "0.0.30"
+  BLOOD_ARCHIVE_SHA256: "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
 
 jobs:
   check:
