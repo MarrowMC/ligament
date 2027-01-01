@@ -53,20 +53,26 @@ priv fn play() needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sy
     let host = reach.Host.new([1; 32], [2; 32], reach.Config { relay: at })
     let link = host.invite(open_house())
     let guest = reach.Guest.new([3; 32], [4; 32], link, "Ada", 1, reach.Config { relay: at })?
+    let at_host = reach.Live.open(at, reach.Tunnel.to_game(std.sys.Net.local_port(world)?))?
+    let at_guest = match try { reach.Live.open(at, reach.Tunnel.for_game(0u16)?)? } {
+        .Ok(g) => move g
+        .Err(e) => { at_host.close(); fail e }
+    }
     let t = Table {
         relay: Relay.new(Config { rate: 1_000_000_000 }, [5; 32]), host: move host, guest: move guest
-        at_host: reach.Live.open(at, reach.Tunnel.to_game(std.sys.Net.local_port(world)?))?
-        at_guest: reach.Live.open(at, reach.Tunnel.for_game(0u16)?)?
+        at_host: move at_host, at_guest: move at_guest
         a: std.bytes.Bytes.with_capacity(reach.LARGEST), b: std.bytes.Bytes.with_capacity(reach.LARGEST)
+    }
+    defer {
+        let Table { at_host, at_guest, .. } = move t
+        at_host.close()
+        at_guest.close()
     }
     t.talk(fd, world)?
     t.flood(fd, world)?
     t.die(fd, world)?
     t.until(fd, { t => t.at_host.tunnel.pipes.is_empty() })?
     assert t.at_guest.tunnel.pipes.is_empty()
-    let Table { at_host, at_guest, .. } = move t
-    at_host.close()
-    at_guest.close()
 }
 
 priv fn Table.until(mut t: Table, fd: std.os.Fd, done: Table -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
@@ -107,7 +113,9 @@ priv fn Table.talk(mut t: Table, fd: std.os.Fd, world: std.os.Fd) needs { std.sy
     while room.is_empty() { t.turn(fd)?; let _ = std.sys.Net.recv_upto(end, mut room, 1) ?? 0 }
 
     // Five at once is more than a game needs.
-    let more = [std.os.into_raw(std.sys.Net.connect(std.sys.SocketAddr.localhost(t.at_guest.tunnel.port), .None)?) for _ in 0..4]
+    let more: Vec<std.os.Fd> = []
+    defer std.Vec.drain_with(move more, { move c => std.sys.Net.close_quiet(move c) })
+    for _ in 0..4 { more.push(std.sys.Net.connect(std.sys.SocketAddr.localhost(t.at_guest.tunnel.port), .None)?) }
     let settle = std.sys.Clock.now() + 100 * reach.MS
     t.until(fd, { t => t.at_guest.tunnel.pipes.len() >= reach.PIPES })?
     for _ in 0..8 {
@@ -120,7 +128,7 @@ priv fn Table.talk(mut t: Table, fd: std.os.Fd, world: std.os.Fd) needs { std.sy
         std.sys.Clock.sleep(std.time.millis(1))
     }
     assert t.at_guest.tunnel.pipes.len() == reach.PIPES
-    for raw in more { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
+    while (try more.pop()) is .Ok(c) { std.sys.Net.close_quiet(move c) }
     t.shut(fd, world, reach.PIPES - 1)?
     t.until(fd, { t => t.at_guest.tunnel.pipes.len() == 1 && t.at_host.tunnel.pipes.len() == 1 })?
 

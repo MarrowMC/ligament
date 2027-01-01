@@ -12,8 +12,8 @@ priv const CHUNK: u64 = 16_384
 priv const CHUNKS: u64 = 16
 
 /// One of the game's connections and its stream.
-pub struct Pipe {
-    priv fd: i32
+pub linear struct Pipe {
+    priv fd: std.os.Fd
     priv token: u64
     priv peer: u32
     priv id: u16
@@ -31,11 +31,11 @@ pub struct Pipe {
     priv watched: u64 = 0
 }
 
-pub struct Tunnel {
+pub linear struct Tunnel {
     /// Where the opened world is, for a host.
     priv game: Option<std.sys.SocketAddr> = .None
     /// Where the game can connect, for a guest.
-    priv listener: Option<i32> = .None
+    priv listener: Option<std.os.Fd> = .None
     pub port: u16 = 0
     pub pipes: Vec<Pipe> = []
     priv token: u64 = 2
@@ -43,6 +43,19 @@ pub struct Tunnel {
     priv ids: Vec<u16> = []
     /// Someone's turn ended before they were done.
     priv more: bool = false
+}
+
+/// Closes every pipe socket and any listener socket owned by this tunnel.
+pub fn Tunnel.close(move t: Tunnel) needs { std.sys.Net } {
+    let Tunnel { listener, pipes, .. } = move t
+    std.Vec.drain_with(move pipes, { move p =>
+        let Pipe { fd, .. } = move p
+        std.sys.Net.close_quiet(move fd)
+    })
+    match move listener {
+        .Some(fd) => std.sys.Net.close_quiet(move fd)
+        .None => ()
+    }
 }
 
 /// For a host: friends come out at a world that was opened on this port.
@@ -61,26 +74,29 @@ pub fn Tunnel.for_game(port: u16) -> Tunnel needs { std.sys.Net } fails { std.sy
             std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
         }
     }
-    let raw = std.os.into_raw(move fd)
-    let got = try {
-        let f = std.os.from_raw(raw)
-        defer { let _ = std.os.into_raw(move f) }
-        let p = std.sys.Net.local_port(f)?
-        std.sys.Net.set_nonblocking(f, true)?
+    let got = match try {
+        let p = std.sys.Net.local_port(fd)?
+        std.sys.Net.set_nonblocking(fd, true)?
         p
-    } catch { e => { close(raw); fail e } }
-    Tunnel { listener: .Some(raw), port: got, piece: std.bytes.Bytes.with_capacity(CHUNK) }
+    } {
+        .Ok(p) => p
+        .Err(e) => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        }
+    }
+    Tunnel { listener: .Some(move fd), port: got, piece: std.bytes.Bytes.with_capacity(CHUNK) }
 }
 
 /// Moves what can be moved between the game's connections and the friends' streams.
 pub fn Live.pump(mut l: Live, mut n: Node) needs { std.sys.Net, std.sys.Poll } {
     l.tunnel.more = false
     for e in l.ready {
-        for p in mut l.tunnel.pipes {
-            if p.token != e.token.raw { continue }
+        for i in 0..l.tunnel.pipes.len() {
+            if l.tunnel.pipes[i].token != e.token.raw { continue }
             // Trouble shows itself to whoever reads or writes next.
-            p.can_read = p.can_read || e.readable || e.hangup || e.error
-            p.can_write = p.can_write || e.writable || e.hangup || e.error
+            l.tunnel.pipes[i].can_read = l.tunnel.pipes[i].can_read || e.readable || e.hangup || e.error
+            l.tunnel.pipes[i].can_write = l.tunnel.pipes[i].can_write || e.writable || e.hangup || e.error
         }
     }
     l.ready.clear()
@@ -100,32 +116,31 @@ priv fn Live.flow_from(mut l: Live, mut n: Node, from: u64) needs { std.sys.Net,
         let goes = if k is .Some(k) { l.tunnel.pipes[i].flow(mut n.peers[k].session, mut l.tunnel.piece, mut l.tunnel.more) } else { false }
         if goes && l.watch(i) { i += 1; continue }
         let p = l.tunnel.pipes.try_remove(i) ?? return
+        let Pipe { fd, id, read_all, gave_all, .. } = move p
         // One that ended both ways may still be on its way there.
-        if k is .Some(k) && !(p.read_all && p.gave_all) { n.peers[k].session.drop(p.id) }
-        std.sys.Poll.deregister(mut l.poll, p.fd) ?? ()
-        close(p.fd)
+        if k is .Some(k) && !(read_all && gave_all) { n.peers[k].session.drop(id) }
+        std.sys.Poll.deregister(mut l.poll, fd.borrow().raw_fd()) ?? ()
+        std.sys.Net.close_quiet(move fd)
     }
 }
 
 /// New connections: what the game opened here, or the streams a friend opened there.
 priv fn Live.greet(mut l: Live, mut p: Peer, talks: bool) needs { std.sys.Net } {
-    if l.tunnel.listener is .Some(raw) {
-        while l.accept(raw) is .Some(fd) {
-            let id: Option<u16> = if l.count(p.number) < PIPES { p.session.open(false) } else { .None }
-            if id is .Some(id) {
-                let _ = p.session.write(id, [GAME])
-                l.join(fd, p.number, id, false)
-            } else {
-                close(fd)
-            }
+    while l.accept() is .Some(fd) {
+        let id: Option<u16> = if l.count(p.number) < PIPES { p.session.open(false) } else { .None }
+        if id is .Some(id) {
+            let _ = p.session.write(id, [GAME])
+            l.join(move fd, p.number, id, false)
+        } else {
+            std.sys.Net.close_quiet(move fd)
         }
     }
     p.sort(talks, l.count(p.number), mut l.tunnel.ids)
     let game = l.tunnel.game ?? return
     for id in l.tunnel.ids {
         match try std.sys.Net.connect_start(game) {
-            .Ok(.Connected { fd }) => l.join(std.os.into_raw(move fd), p.number, id, false)
-            .Ok(.InProgress { fd }) => l.join(std.os.into_raw(move fd), p.number, id, true)
+            .Ok(.Connected { fd }) => l.join(move fd, p.number, id, false)
+            .Ok(.InProgress { fd }) => l.join(move fd, p.number, id, true)
             .Err(_) => p.session.drop(id)
         }
     }
@@ -137,15 +152,15 @@ priv fn Live.count(l: Live, peer: u32) -> u64 {
     n
 }
 
-priv fn Live.accept(l: Live, listener: i32) -> Option<i32> needs { std.sys.Net } {
-    let f = std.os.from_raw(listener)
-    let got: Option<i32> = match try std.sys.Net.accept_nonblocking(f) { .Ok(fd) => .Some(std.os.into_raw(move fd)), .Err(_) => .None }
-    let _ = std.os.into_raw(move f)
-    got
+priv fn Live.accept(l: Live) -> Option<std.os.Fd> needs { std.sys.Net } {
+    match l.tunnel.listener {
+        .Some(listener) => match try std.sys.Net.accept_nonblocking(listener) { .Ok(fd) => .Some(move fd), .Err(_) => .None }
+        .None => .None
+    }
 }
 
-priv fn Live.join(mut l: Live, fd: i32, peer: u32, id: u16, connecting: bool) {
-    l.tunnel.pipes.push(Pipe { fd, token: l.tunnel.token, peer, id, connecting, can_write: !connecting, out: std.bytes.Bytes.with_capacity(CHUNK) })
+priv fn Live.join(mut l: Live, move fd: std.os.Fd, peer: u32, id: u16, connecting: bool) {
+    l.tunnel.pipes.push(Pipe { fd: move fd, token: l.tunnel.token, peer, id, connecting, can_write: !connecting, out: std.bytes.Bytes.with_capacity(CHUNK) })
     l.tunnel.token += 1
 }
 
@@ -154,7 +169,7 @@ priv fn Live.watch(mut l: Live, i: u64) -> bool needs { std.sys.Poll } {
     let p = l.tunnel.pipes[i]
     let reads: u64 = if !p.can_read && !p.read_all { 1 } else { 0 }
     let writes: u64 = if !p.can_write && (p.connecting || p.at < p.out.len()) { 2 } else { 0 }
-    let (fd, token, old, new) = (p.fd, std.sys.Token { raw: p.token }, p.watched, reads | writes)
+    let (fd, token, old, new) = (p.fd.borrow().raw_fd(), std.sys.Token { raw: p.token }, p.watched, reads | writes)
     if new == old { return true }
     l.tunnel.pipes[i].watched = new
     let on = if new == 1 { std.sys.Interest.of(.Readable) } else if new == 2 { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable).with(.Writable) }
@@ -166,9 +181,7 @@ priv fn Live.watch(mut l: Live, i: u64) -> bool needs { std.sys.Poll } {
 priv fn Pipe.flow(mut p: Pipe, mut s: wire.Session, mut piece: std.bytes.Bytes, mut more: bool) -> bool needs { std.sys.Net } {
     if p.connecting {
         if !p.can_write { return true }
-        let f = std.os.from_raw(p.fd)
-        p.connecting = match try std.sys.Net.connect_finish(f) { .Ok(_) => false, .Err(_) => true }
-        let _ = std.os.into_raw(move f)
+        p.connecting = match try std.sys.Net.connect_finish(p.fd) { .Ok(_) => false, .Err(_) => true }
         if p.connecting { return false }
     }
     let n: u64 = 0
@@ -198,9 +211,7 @@ priv fn Pipe.flow(mut p: Pipe, mut s: wire.Session, mut piece: std.bytes.Bytes, 
                     .Gone => return false
                 }
                 p.gave_all = true
-                let f = std.os.from_raw(p.fd)
-                std.sys.Net.shutdown_write(f) ?? ()
-                let _ = std.os.into_raw(move f)
+                std.sys.Net.shutdown_write(p.fd) ?? ()
                 break
             }
         }
