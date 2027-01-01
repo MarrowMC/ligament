@@ -15,8 +15,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BLOOD_VERSION: "0.0.25"
-  BLOOD_ARCHIVE_SHA256: "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+  BLOOD_VERSION: "0.0.29"
+  BLOOD_ARCHIVE_SHA256: "9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083"
   RELAY_HOST: "relay.marrowmc.com"
   RELAY_USER: "deploy"
 
@@ -27,23 +27,44 @@ jobs:
     environment: production
     timeout-minutes: 20
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_branch == 'main' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+      github.repository == 'MarrowMC/ligament' && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.head_branch == 'main' &&
+         github.event.workflow_run.head_repository.full_name == 'MarrowMC/ligament')
+      )
     steps:
+      - name: Check deploy secrets
+        id: secrets
+        env:
+          RELAY_SSH_KEY: ${{ secrets.RELAY_SSH_KEY }}
+          RELAY_KNOWN_HOSTS: ${{ secrets.RELAY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELAY_SSH_KEY:-}" ] || [ -z "${RELAY_KNOWN_HOSTS:-}" ]; then
+            echo "::notice::Skipping relay deploy: RELAY_SSH_KEY and RELAY_KNOWN_HOSTS must both be configured in the production environment."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.secrets.outputs.ready == 'true'
         with:
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
 
       - name: Install clang
+        if: steps.secrets.outputs.ready == 'true'
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends clang libc6-dev
 
       - name: Install pinned Blood
+        if: steps.secrets.outputs.ready == 'true'
         run: |
           set -euo pipefail
           name="blood-${BLOOD_VERSION}-linux-x86_64"
@@ -57,6 +78,7 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
 
       - name: Build
+        if: steps.secrets.outputs.ready == 'true'
         run: |
           set -euo pipefail
           mkdir -p out
@@ -65,20 +87,12 @@ jobs:
           ls -l out
 
       - name: Deploy to relay host
+        if: steps.secrets.outputs.ready == 'true'
         env:
           RELAY_SSH_KEY: ${{ secrets.RELAY_SSH_KEY }}
           RELAY_KNOWN_HOSTS: ${{ secrets.RELAY_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-          if [ -z "${RELAY_SSH_KEY:-}" ]; then
-            echo "Missing RELAY_SSH_KEY secret." >&2
-            exit 1
-          fi
-          if [ -z "${RELAY_KNOWN_HOSTS:-}" ]; then
-            echo "Missing RELAY_KNOWN_HOSTS secret." >&2
-            exit 1
-          fi
-
           ssh_dir=$(mktemp -d "$RUNNER_TEMP/relay-ssh.XXXXXX")
           trap 'rm -rf "$ssh_dir"' EXIT
           chmod 700 "$ssh_dir"
@@ -111,4 +125,5 @@ jobs:
             /usr/bin/systemctl is-active ligament-relay"
 
       - name: Check public relay
+        if: steps.secrets.outputs.ready == 'true'
         run: relay/try.sh "${RELAY_HOST}:443"
